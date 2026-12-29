@@ -16,7 +16,7 @@ Darwin без GUI для `asusd` и `asusctl`.
 > (AI-assisted development). Все изменения требуют ручной проверки и
 > тестирования на реальном железе.
 
-**Чек-лист прогресса:** [TODO_PORT.md](TODO_PORT.md) · **Заметки по порту:** [docs/PUREDARWIN.md](docs/PUREDARWIN.md)
+**Чек-лист прогресса:** [TODO_PORT.md](TODO_PORT.md) · **План kext:** [TODO_KEXT.md](TODO_KEXT.md) · **Заметки по порту:** [docs/PUREDARWIN.md](docs/PUREDARWIN.md)
 
 ## Содержание
 
@@ -152,6 +152,7 @@ asusd (Darwin daemon)
 | `asusd/launchd/` | Задача launchd для `asusd` |
 | `docs/PUREDARWIN.md` | Заметки по порту и тестированию |
 | `TODO_PORT.md` | Подробный чек-лист прогресса порта |
+| `TODO_KEXT.md` | План из 60 пунктов для драйвера `AsusWMI.kext` |
 
 ## Конфигурация и IPC
 

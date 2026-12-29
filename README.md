@@ -15,7 +15,7 @@ userspace stack for `asusd` and `asusctl`.
 > (AI-assisted development). All changes still require human review and testing
 > on real hardware.
 
-**Progress checklist:** [TODO_PORT.md](TODO_PORT.md) · **Port notes:** [docs/PUREDARWIN.md](docs/PUREDARWIN.md)
+**Progress checklist:** [TODO_PORT.md](TODO_PORT.md) · **Kext plan:** [TODO_KEXT.md](TODO_KEXT.md) · **Port notes:** [docs/PUREDARWIN.md](docs/PUREDARWIN.md)
 
 ## Contents
 
@@ -148,6 +148,7 @@ asusd (Darwin daemon)
 | `asusd/launchd/` | launchd job for `asusd` |
 | `docs/PUREDARWIN.md` | Port notes and test details |
 | `TODO_PORT.md` | Granular port progress checklist |
+| `TODO_KEXT.md` | 60-point plan for the `AsusWMI.kext` driver |
 
 ## Configuration and IPC
 

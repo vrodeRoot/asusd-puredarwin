@@ -38,6 +38,3 @@ test_qemu.sh
 *.img.zst
 *.qcow2
 *.iso
-
-# PureDarwin kext planning (never commit)
-TODO_KEXT.md
