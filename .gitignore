@@ -32,8 +32,7 @@ desktop-extensions/gnome*/*.zip
 .envrc
 .direnv/
 
-# PureDarwin port local planning, QEMU harness and VM images (never commit)
-TODO_PORT.md
+# PureDarwin local QEMU harness and VM images (never commit)
 test_qemu.sh
 *.img
 *.img.zst

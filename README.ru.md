@@ -16,6 +16,8 @@
 > (AI-assisted development). Все изменения требуют ручной проверки и
 > тестирования на реальном железе.
 
+Чек-лист прогресса порта: [TODO_PORT.md](TODO_PORT.md).
+
 ## Что изменилось по сравнению с upstream
 
 - **Без D-Bus на Darwin.** `rog-ipc` заменяет `zbus`/`rog-dbus` на

@@ -16,6 +16,8 @@ userspace stack for `asusd` and `asusctl`.
 > (AI-assisted development). All changes still require human review and testing
 > on real hardware.
 
+Port progress checklist: [TODO_PORT.md](TODO_PORT.md).
+
 ## What changed from upstream
 
 - **No D-Bus on Darwin.** `rog-ipc` replaces `zbus`/`rog-dbus` with
