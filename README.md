@@ -9,6 +9,11 @@ userspace stack for `asusd` and `asusctl`.
 > included; real ACPI/WMI hardware control on a physical ASUS laptop requires
 > that kext.
 
+> [!NOTE]
+> This PureDarwin port and its documentation were written with the help of AI
+> (AI-assisted development). All changes still require human review and testing
+> on real hardware.
+
 ## What changed from upstream
 
 - **No D-Bus on Darwin.** `rog-ipc` replaces `zbus`/`rog-dbus` with
