@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use dmi_id::DMIID;
 use log::info;
 use serde::{Deserialize, Serialize};
-#[cfg(feature = "dbus")]
+#[cfg(all(feature = "dbus", target_os = "linux"))]
 use zbus::zvariant::{OwnedValue, Type, Value};
 
 use crate::error::{AnimeError, Result};
@@ -80,7 +80,7 @@ pub fn usb_prefixes_for(anime_type: AnimeType) -> Vec<[u8; 7]> {
     }
 }
 
-#[cfg_attr(feature = "dbus", derive(Type, Value, OwnedValue))]
+#[cfg_attr(all(feature = "dbus", target_os = "linux"), derive(Type, Value, OwnedValue))]
 #[derive(Default, Deserialize, PartialEq, Eq, Clone, Copy, Serialize, Debug)]
 pub struct Animations {
     pub boot: AnimBooting,
@@ -90,7 +90,7 @@ pub struct Animations {
 }
 
 // TODO: move this out
-#[cfg_attr(feature = "dbus", derive(Type))]
+#[cfg_attr(all(feature = "dbus", target_os = "linux"), derive(Type))]
 #[derive(Debug, PartialEq, Eq, Copy, Clone, Deserialize, Serialize)]
 pub struct DeviceState {
     pub display_enabled: bool,
@@ -103,7 +103,7 @@ pub struct DeviceState {
     pub brightness_on_battery: Brightness,
 }
 
-#[cfg_attr(feature = "dbus", derive(Type), zvariant(signature = "s"))]
+#[cfg_attr(all(feature = "dbus", target_os = "linux"), derive(Type), zvariant(signature = "s"))]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Deserialize, Serialize, Default)]
 pub enum AnimeType {
     GA401,
@@ -191,7 +191,7 @@ impl AnimeType {
 
 /// The minimal serializable data that can be transferred over wire types.
 /// Other data structures in `rog_anime` will convert to this.
-#[cfg_attr(feature = "dbus", derive(Type))]
+#[cfg_attr(all(feature = "dbus", target_os = "linux"), derive(Type))]
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct AnimeDataBuffer {
     data: Vec<u8>,

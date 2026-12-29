@@ -31,7 +31,9 @@ serde.workspace = true
 
 glam.workspace = true
 
-zbus = { workspace = true, optional = true }
 
 dmi_id = { path = "../dmi-id", optional = true }
 thiserror.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { workspace = true, optional = true }

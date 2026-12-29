@@ -6,7 +6,7 @@
 use std::fmt::Debug;
 
 use serde::{Deserialize, Serialize};
-#[cfg(feature = "dbus")]
+#[cfg(all(feature = "dbus", target_os = "linux"))]
 use zbus::zvariant::{OwnedValue, Type, Value};
 
 /// A container of images/grids/gifs/pauses which can be iterated over to
@@ -65,7 +65,7 @@ pub const GRADIENT: [Colour; 7] = [
     RED, VIOLET, BLUE, TEAL, GREEN, YELLOW, ORANGE,
 ];
 
-#[cfg_attr(feature = "dbus", derive(Type, Value, OwnedValue))]
+#[cfg_attr(all(feature = "dbus", target_os = "linux"), derive(Type, Value, OwnedValue))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AuraDeviceType {
     /// Most new laptops
@@ -109,7 +109,7 @@ impl From<&str> for AuraDeviceType {
 
 /// The powerr zones this laptop supports
 #[cfg_attr(
-    feature = "dbus",
+    all(feature = "dbus", target_os = "linux"),
     derive(Type, Value, OwnedValue),
     zvariant(signature = "u")
 )]

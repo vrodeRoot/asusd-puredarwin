@@ -1,3 +1,4 @@
+#[cfg(target_os = "linux")]
 use zbus::fdo::Error as FdoErr;
 
 #[derive(thiserror::Error, Debug)]
@@ -42,6 +43,7 @@ impl From<std::io::Error> for ProfileError {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl From<ProfileError> for FdoErr {
     fn from(error: ProfileError) -> Self {
         match error {

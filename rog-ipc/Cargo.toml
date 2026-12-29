@@ -1,0 +1,16 @@
+[package]
+name = "rog_ipc"
+license.workspace = true
+version.workspace = true
+readme.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+edition.workspace = true
+description = "Unix domain socket IPC transport and protocol for asusd/asusctl"
+
+[dependencies]
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

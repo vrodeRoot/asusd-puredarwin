@@ -12,7 +12,7 @@ use std::str::FromStr;
 
 use dmi_id::DMIID;
 use serde::{Deserialize, Serialize};
-#[cfg(feature = "dbus")]
+#[cfg(all(feature = "dbus", target_os = "linux"))]
 use zbus::zvariant::{OwnedValue, Type, Value};
 
 use crate::AnimeType;
@@ -24,7 +24,7 @@ pub const VENDOR_ID: u16 = 0x0b05;
 pub const PROD_ID: u16 = 0x193b;
 
 #[cfg_attr(
-    feature = "dbus",
+    all(feature = "dbus", target_os = "linux"),
     derive(Type, Value, OwnedValue),
     zvariant(signature = "u")
 )]
@@ -76,7 +76,7 @@ impl From<Brightness> for i32 {
 }
 
 #[cfg_attr(
-    feature = "dbus",
+    all(feature = "dbus", target_os = "linux"),
     derive(Type, Value, OwnedValue),
     zvariant(signature = "s")
 )]
@@ -116,7 +116,7 @@ impl From<AnimBooting> for i32 {
 }
 
 #[cfg_attr(
-    feature = "dbus",
+    all(feature = "dbus", target_os = "linux"),
     derive(Type, Value, OwnedValue),
     zvariant(signature = "s")
 )]
@@ -156,7 +156,7 @@ impl From<AnimAwake> for i32 {
 }
 
 #[cfg_attr(
-    feature = "dbus",
+    all(feature = "dbus", target_os = "linux"),
     derive(Type, Value, OwnedValue),
     zvariant(signature = "s")
 )]
@@ -196,7 +196,7 @@ impl From<AnimSleeping> for i32 {
 }
 
 #[cfg_attr(
-    feature = "dbus",
+    all(feature = "dbus", target_os = "linux"),
     derive(Type, Value, OwnedValue),
     zvariant(signature = "s")
 )]

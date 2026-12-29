@@ -17,7 +17,6 @@ dbus = ["zbus"]
 
 [dependencies]
 serde.workspace = true
-zbus = { workspace = true, optional = true }
 dmi_id = { path = "../dmi-id" }
 
 # cli and logging
@@ -25,3 +24,6 @@ log.workspace = true
 
 ron = { workspace = true, optional = true }
 thiserror.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { workspace = true, optional = true }

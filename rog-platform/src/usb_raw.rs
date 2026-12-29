@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+mod linux {
 use std::time::Duration;
 
 use rusb::{Device, DeviceHandle};
@@ -45,5 +47,26 @@ impl USBRaw {
                 Duration::from_millis(200),
             )
             .map_err(PlatformError::USB)
+    }
+}
+
+}
+#[cfg(target_os = "linux")]
+pub use linux::USBRaw;
+
+#[cfg(not(target_os = "linux"))]
+#[derive(Debug)]
+pub struct USBRaw;
+
+#[cfg(not(target_os = "linux"))]
+impl USBRaw {
+    pub fn new(id_product: u16) -> crate::error::Result<Self> {
+        Err(crate::error::PlatformError::MissingFunction(format!(
+            "USBRaw {id_product:04x} not supported on this platform"
+        )))
+    }
+
+    pub fn write_bytes(&self, _message: &[u8]) -> crate::error::Result<usize> {
+        Err(crate::error::PlatformError::NotSupported)
     }
 }

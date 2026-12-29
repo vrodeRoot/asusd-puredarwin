@@ -10,4 +10,9 @@ edition.workspace = true
 
 [dependencies]
 log.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
 udev.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true

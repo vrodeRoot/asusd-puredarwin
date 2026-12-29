@@ -11,13 +11,25 @@ edition.workspace = true
 [dependencies]
 log.workspace = true
 serde.workspace = true
-zbus.workspace = true
+serde_json.workspace = true
 concat-idents.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus.workspace = true
 udev.workspace = true
 inotify.workspace = true
 rusb.workspace = true
-thiserror.workspace = true
 nvml-wrapper.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
 
 [dev-dependencies]
 serde_json = { workspace = true, features = ["preserve_order"] }
+
+[target.'cfg(target_os = "linux")'.dependencies.dmi_id]
+path = "../dmi-id"
+
+[target.'cfg(target_os = "macos")'.dependencies.dmi_id]
+path = "../dmi-id"

@@ -3,18 +3,22 @@ pub mod fan_curve_set;
 
 use error::ProfileError;
 use fan_curve_set::CurveData;
+#[cfg(target_os = "linux")]
 use log::debug;
 use rog_platform::platform::PlatformProfile;
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "linux")]
 pub use udev::Device;
-#[cfg(feature = "dbus")]
+#[cfg(all(feature = "dbus", target_os = "linux"))]
 use zbus::zvariant::Type;
+#[cfg(all(feature = "dbus", target_os = "linux"))]
 use zbus::zvariant::{OwnedValue, Value};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Use udev system to find the fan curve path/node which is labelled with
 /// "asus_custom_fan_curve" in the kernel
+#[cfg(target_os = "linux")]
 pub fn find_fan_curve_node() -> Result<Device, ProfileError> {
     let mut enumerator = udev::Enumerator::new()?;
     enumerator.match_subsystem("hwmon")?;
@@ -32,7 +36,7 @@ pub fn find_fan_curve_node() -> Result<Device, ProfileError> {
 }
 
 #[cfg_attr(
-    feature = "dbus",
+    all(feature = "dbus", target_os = "linux"),
     derive(Type, Value, OwnedValue),
     zvariant(signature = "s")
 )]
@@ -45,6 +49,7 @@ pub enum FanCurvePU {
 }
 
 impl FanCurvePU {
+    #[cfg(target_os = "linux")]
     fn which_fans(device: &Device) -> Vec<Self> {
         let mut fans = Vec::with_capacity(3);
         for fan in [
@@ -101,7 +106,7 @@ impl std::str::FromStr for FanCurvePU {
 }
 
 /// Main purpose of `FanCurves` is to enable restoring state on system boot
-#[cfg_attr(feature = "dbus", derive(Type))]
+#[cfg_attr(all(feature = "dbus", target_os = "linux"), derive(Type))]
 #[derive(Deserialize, Serialize, Debug, Default)]
 pub struct FanCurveProfiles {
     pub balanced: Vec<CurveData>,
@@ -111,13 +116,21 @@ pub struct FanCurveProfiles {
 }
 
 impl FanCurveProfiles {
+    /// Fan curves are not exposed on Darwin without a custom hwmon kext.
+    #[cfg(not(target_os = "linux"))]
+    pub fn supported_fans() -> Result<Vec<FanCurvePU>, ProfileError> {
+        Err(ProfileError::NotSupported)
+    }
+
     /// Return an array of `FanCurvePU`. An empty array indicates no support for
     /// Curves.
+    #[cfg(target_os = "linux")]
     pub fn supported_fans() -> Result<Vec<FanCurvePU>, ProfileError> {
         let device = find_fan_curve_node()?;
         Ok(FanCurvePU::which_fans(&device))
     }
 
+    #[cfg(target_os = "linux")]
     pub fn read_from_dev_profile(
         &mut self,
         profile: PlatformProfile,
@@ -151,6 +164,7 @@ impl FanCurveProfiles {
     ///
     /// Each `platform_profile` has a different default and the defualt can be
     /// read only for the currently active profile.
+    #[cfg(target_os = "linux")]
     pub fn set_active_curve_to_defaults(
         &mut self,
         profile: PlatformProfile,
@@ -169,6 +183,7 @@ impl FanCurveProfiles {
 
     /// Write the curves for the selected profile to the device. If the curve is
     /// in the enabled list it will become active.
+    #[cfg(target_os = "linux")]
     pub fn write_profile_curve_to_platform(
         &mut self,
         profile: PlatformProfile,

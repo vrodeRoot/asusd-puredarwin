@@ -1,3 +1,4 @@
+#[cfg(target_os = "linux")]
 use zbus::fdo::Error as FdoErr;
 
 pub type Result<T> = std::result::Result<T, PlatformError>;
@@ -13,6 +14,7 @@ pub enum PlatformError {
     #[error("udev {0}: {1}")]
     Udev(String, #[source] std::io::Error),
 
+    #[cfg(target_os = "linux")]
     #[error("usb {0}")]
     USB(#[source] rusb::Error),
 
@@ -57,8 +59,12 @@ pub enum PlatformError {
 
     #[error("CPU control: {0}")]
     CPU(String),
+
+    #[error("Platform backend: {0}")]
+    Backend(String),
 }
 
+#[cfg(target_os = "linux")]
 impl From<rusb::Error> for PlatformError {
     fn from(err: rusb::Error) -> Self {
         PlatformError::USB(err)
@@ -71,6 +77,7 @@ impl From<std::io::Error> for PlatformError {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl From<PlatformError> for FdoErr {
     fn from(error: PlatformError) -> Self {
         match error {

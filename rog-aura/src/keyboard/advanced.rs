@@ -1,6 +1,6 @@
 use log::warn;
 use serde::{Deserialize, Serialize};
-#[cfg(feature = "dbus")]
+#[cfg(all(feature = "dbus", target_os = "linux"))]
 use zbus::zvariant::Type;
 
 // TODO: GZ301Z
@@ -177,7 +177,7 @@ pub type AuraLaptopUsbPackets = Vec<Vec<u8>>;
 /// to the keyboard EC. One row controls one group of keys, these keys are not
 /// necessarily all on the same row of the keyboard, with some splitting between
 /// two rows.
-#[cfg_attr(feature = "dbus", derive(Type))]
+#[cfg_attr(all(feature = "dbus", target_os = "linux"), derive(Type))]
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct LedUsbPackets {
     /// The packet data used to send data to the USB keyboard

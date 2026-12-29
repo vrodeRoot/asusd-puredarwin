@@ -1,12 +1,19 @@
 use std::fmt::Display;
+#[cfg(target_os = "linux")]
 use std::path::PathBuf;
 
 use log::{info, warn};
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "linux")]
 use zbus::zvariant::{OwnedValue, Type, Value};
 
 use crate::error::{PlatformError, Result};
+#[cfg(target_os = "linux")]
 use crate::{attr_string, attr_string_array, to_device};
+#[cfg(not(target_os = "linux"))]
+use crate::backend::{default_backend, PlatformBackend};
+#[cfg(not(target_os = "linux"))]
+use std::sync::Arc;
 
 /// The "platform" device provides access to things like:
 /// - `dgpu_disable`
@@ -16,12 +23,14 @@ use crate::{attr_string, attr_string_array, to_device};
 /// - various CPU an GPU tunings
 /// - `keyboard_mode`, set keyboard RGB mode and speed
 /// - `keyboard_state`, set keyboard power states
+#[cfg(target_os = "linux")]
 #[derive(Debug, PartialEq, Eq, PartialOrd, Clone)]
 pub struct RogPlatform {
     path: PathBuf,
     pp_path: PathBuf,
 }
 
+#[cfg(target_os = "linux")]
 impl RogPlatform {
     attr_string!(
         /// The acpi platform_profile support
@@ -67,6 +76,7 @@ impl RogPlatform {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Default for RogPlatform {
     fn default() -> Self {
         Self {
@@ -76,10 +86,61 @@ impl Default for RogPlatform {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+#[derive(Clone)]
+pub struct RogPlatform {
+    backend: Arc<dyn PlatformBackend>,
+}
+
+#[cfg(not(target_os = "linux"))]
+impl std::fmt::Debug for RogPlatform {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RogPlatform")
+            .field("backend", &self.backend.name())
+            .finish()
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+impl RogPlatform {
+    pub fn new() -> Result<Self> {
+        Ok(Self { backend: default_backend() })
+    }
+
+    pub fn backend(&self) -> Arc<dyn PlatformBackend> {
+        self.backend.clone()
+    }
+
+    pub fn has_platform_profile(&self) -> bool {
+        self.backend.supports("platform_profile")
+    }
+
+    pub fn get_platform_profile(&self) -> Result<String> {
+        self.backend
+            .platform_profile_get()
+            .map(|p| <&str>::from(p).to_string())
+    }
+
+    pub fn set_platform_profile(&self, value: &str) -> Result<()> {
+        let profile = value.trim().parse::<PlatformProfile>()?;
+        self.backend.platform_profile_set(profile)
+    }
+
+    pub fn get_platform_profile_choices(&self) -> Result<Vec<PlatformProfile>> {
+        Ok(self.backend.platform_profile_choices())
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+impl Default for RogPlatform {
+    fn default() -> Self {
+        Self { backend: default_backend() }
+    }
+}
+
 #[repr(u8)]
-#[derive(
-    Serialize, Deserialize, Default, Type, Value, OwnedValue, Debug, PartialEq, Eq, Clone, Copy,
-)]
+#[cfg_attr(target_os = "linux", derive(Type, Value, OwnedValue))]
+#[derive(Serialize, Deserialize, Default, Debug, PartialEq, Eq, Clone, Copy)]
 pub enum GpuMode {
     Optimus = 0,
     Integrated = 1,
@@ -126,13 +187,11 @@ impl Display for GpuMode {
 }
 
 #[repr(u32)]
+#[cfg_attr(target_os = "linux", derive(Type, Value, OwnedValue))]
 #[derive(
     Deserialize,
     Serialize,
     Default,
-    Type,
-    Value,
-    OwnedValue,
     Debug,
     PartialEq,
     Eq,
@@ -142,7 +201,7 @@ impl Display for GpuMode {
     Clone,
     Copy,
 )]
-#[zvariant(signature = "u")]
+#[cfg_attr(target_os = "linux", zvariant(signature = "u"))]
 /// `platform_profile` in asus_wmi
 pub enum PlatformProfile {
     #[default]
@@ -284,8 +343,9 @@ impl From<&str> for PlatformProfile {
 
 /// CamelCase names of the properties. Intended for use with DBUS
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, PartialOrd)]
-#[zvariant(signature = "s")]
+#[cfg_attr(target_os = "linux", derive(Type, PartialEq, PartialOrd))]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(target_os = "linux", zvariant(signature = "s"))]
 pub enum Properties {
     ChargeControlEndThreshold,
     DgpuDisable,
@@ -297,6 +357,12 @@ pub enum Properties {
     ThrottlePolicy,
 }
 
+#[cfg(not(target_os = "linux"))]
+pub fn get_fan_rpms() -> (i32, i32, i32) {
+    default_backend().fan_rpms()
+}
+
+#[cfg(target_os = "linux")]
 pub fn get_fan_rpms() -> (i32, i32, i32) {
     let mut cpu = 0;
     let mut gpu = 0;

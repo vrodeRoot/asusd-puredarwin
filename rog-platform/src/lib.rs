@@ -1,33 +1,56 @@
 //! This crate functions as a wrapper of all the relevant ASUS functionality
 //! on ROG, Strix, and TUF laptops.
 
-pub mod asus_armoury;
-pub mod backlight;
-pub mod cled;
-pub mod cpu;
+pub mod backend;
 pub mod error;
-pub mod gpu_pci;
 pub mod hid_raw;
-pub mod keyboard_led;
-pub(crate) mod macros;
 pub mod platform;
 pub mod power;
 pub mod usb_raw;
 
+#[cfg(target_os = "linux")]
+pub mod asus_armoury;
+#[cfg(not(target_os = "linux"))]
+#[path = "asus_armoury_darwin.rs"]
+pub mod asus_armoury;
+
+#[cfg(target_os = "linux")]
+pub mod backlight;
+#[cfg(target_os = "linux")]
+pub mod cled;
+#[cfg(target_os = "linux")]
+pub mod cpu;
+#[cfg(not(target_os = "linux"))]
+#[path = "cpu_darwin.rs"]
+pub mod cpu;
+#[cfg(target_os = "linux")]
+pub mod gpu_pci;
+#[cfg(target_os = "linux")]
+pub mod keyboard_led;
+#[cfg(target_os = "linux")]
+pub(crate) mod macros;
+
+#[cfg(target_os = "linux")]
 use std::path::Path;
 
+#[cfg(target_os = "linux")]
 use error::{PlatformError, Result};
+#[cfg(target_os = "linux")]
 use log::warn;
+#[cfg(target_os = "linux")]
 use platform::PlatformProfile;
+#[cfg(target_os = "linux")]
 use udev::Device;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+#[cfg(target_os = "linux")]
 pub(crate) fn to_device(sys_path: &Path) -> Result<Device> {
     Device::from_syspath(sys_path)
         .map_err(|e| PlatformError::Udev("Couldn't transform syspath to device".to_owned(), e))
 }
 
+#[cfg(target_os = "linux")]
 pub fn has_attr(device: &Device, attr_name: &str) -> bool {
     for attr in device.attributes() {
         if attr.name() == attr_name {
@@ -37,6 +60,7 @@ pub fn has_attr(device: &Device, attr_name: &str) -> bool {
     false
 }
 
+#[cfg(target_os = "linux")]
 pub fn read_attr_bool(device: &Device, attr_name: &str) -> Result<bool> {
     if let Some(value) = device.attribute_value(attr_name) {
         let tmp = value.to_string_lossy();
@@ -48,6 +72,7 @@ pub fn read_attr_bool(device: &Device, attr_name: &str) -> Result<bool> {
     Err(PlatformError::AttrNotFound(attr_name.to_owned()))
 }
 
+#[cfg(target_os = "linux")]
 pub fn write_attr_bool(device: &mut Device, attr: &str, value: bool) -> Result<()> {
     let value = if value { 1 } else { 0 };
     device
@@ -58,6 +83,7 @@ pub fn write_attr_bool(device: &mut Device, attr: &str, value: bool) -> Result<(
         })
 }
 
+#[cfg(target_os = "linux")]
 pub fn read_attr_num<T>(device: &Device, attr_name: &str) -> Result<T>
 where
     T: std::str::FromStr,
@@ -70,6 +96,7 @@ where
     Err(PlatformError::AttrNotFound(attr_name.to_owned()))
 }
 
+#[cfg(target_os = "linux")]
 pub fn write_attr_num<T>(device: &mut Device, attr_name: &str, value: T) -> Result<()>
 where
     T: std::fmt::Display,
@@ -83,6 +110,7 @@ where
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 pub fn read_attr_u8_array(device: &Device, attr_name: &str) -> Result<Vec<u8>> {
     if let Some(value) = device.attribute_value(attr_name) {
         let tmp = value.to_string_lossy();
@@ -95,6 +123,7 @@ pub fn read_attr_u8_array(device: &Device, attr_name: &str) -> Result<Vec<u8>> {
     Err(PlatformError::AttrNotFound(attr_name.to_owned()))
 }
 
+#[cfg(target_os = "linux")]
 pub fn write_attr_u8_array(device: &mut Device, attr: &str, values: &[u8]) -> Result<()> {
     let mut tmp = String::new();
     for n in values {
@@ -107,6 +136,7 @@ pub fn write_attr_u8_array(device: &mut Device, attr: &str, values: &[u8]) -> Re
         .map_err(|e| PlatformError::IoPath(attr.into(), e))
 }
 
+#[cfg(target_os = "linux")]
 pub fn read_attr_string(device: &Device, attr_name: &str) -> Result<String> {
     if let Some(value) = device.attribute_value(attr_name) {
         let tmp = value.to_string_lossy().to_string();
@@ -115,6 +145,7 @@ pub fn read_attr_string(device: &Device, attr_name: &str) -> Result<String> {
     Err(PlatformError::AttrNotFound(attr_name.to_owned()))
 }
 
+#[cfg(target_os = "linux")]
 pub fn write_attr_string(device: &mut Device, attr: &str, value: &str) -> Result<()> {
     let tmp = value.trim();
     device
@@ -122,6 +153,7 @@ pub fn write_attr_string(device: &mut Device, attr: &str, value: &str) -> Result
         .map_err(|e| PlatformError::IoPath(attr.into(), e))
 }
 
+#[cfg(target_os = "linux")]
 pub fn read_attr_string_array(device: &Device, attr_name: &str) -> Result<Vec<PlatformProfile>> {
     if let Some(value) = device.attribute_value(attr_name) {
         let tmp: Vec<PlatformProfile> = value

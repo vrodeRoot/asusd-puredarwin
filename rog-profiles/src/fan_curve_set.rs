@@ -1,7 +1,8 @@
 use log::{error, trace, warn};
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "linux")]
 use udev::Device;
-#[cfg(feature = "dbus")]
+#[cfg(all(feature = "dbus", target_os = "linux"))]
 use zbus::zvariant::Type;
 
 use crate::FanCurvePU;
@@ -15,7 +16,7 @@ pub(crate) fn temp_str(fan: char, index: usize) -> String {
     format!("pwm{fan}_auto_point{}_temp", index + 1)
 }
 
-#[cfg_attr(feature = "dbus", derive(Type))]
+#[cfg_attr(all(feature = "dbus", target_os = "linux"), derive(Type))]
 #[derive(Deserialize, Serialize, Default, Debug, Clone)]
 pub struct CurveData {
     pub fan: FanCurvePU,
@@ -126,6 +127,7 @@ impl CurveData {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
     fn set_val_from_attr(tmp: &str, device: &Device, buf: &mut [u8; 8]) {
         if let Some(n) = tmp.chars().nth(15) {
             if let Some(digit) = n.to_digit(10) {
@@ -151,6 +153,7 @@ impl CurveData {
         }
     }
 
+    #[cfg(target_os = "linux")]
     pub fn read_from_device(&mut self, device: &Device) {
         for attr in device.attributes() {
             let tmp = attr.name().to_string_lossy();
@@ -166,6 +169,7 @@ impl CurveData {
     }
 
     /// Write this curve to the device fan specified by `self.fan`
+    #[cfg(target_os = "linux")]
     pub fn write_to_device(&self, device: &mut Device) -> std::io::Result<()> {
         let pwm_num: char = self.fan.into();
         let enable = if self.enabled { '1' } else { '2' };

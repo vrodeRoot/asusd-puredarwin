@@ -2,7 +2,7 @@ use std::fmt::Display;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
-#[cfg(feature = "dbus")]
+#[cfg(all(feature = "dbus", target_os = "linux"))]
 use zbus::zvariant::{OwnedValue, Type, Value};
 
 use crate::AURA_LAPTOP_LED_MSG_LEN;
@@ -10,7 +10,7 @@ use crate::error::Error;
 
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[cfg_attr(
-    feature = "dbus",
+    all(feature = "dbus", target_os = "linux"),
     derive(Type, Value, OwnedValue),
     zvariant(signature = "u")
 )]
@@ -77,7 +77,7 @@ impl From<i32> for LedBrightness {
     }
 }
 
-#[cfg_attr(feature = "dbus", derive(Type, Value, OwnedValue))]
+#[cfg_attr(all(feature = "dbus", target_os = "linux"), derive(Type, Value, OwnedValue))]
 #[derive(Debug, Clone, PartialEq, Eq, Copy, Deserialize, Serialize)]
 pub struct Colour {
     pub r: u8,
@@ -144,7 +144,7 @@ impl From<Colour> for [u8; 3] {
 }
 
 #[cfg_attr(
-    feature = "dbus",
+    all(feature = "dbus", target_os = "linux"),
     derive(Type, Value, OwnedValue),
     zvariant(signature = "s")
 )]
@@ -203,7 +203,7 @@ impl From<Speed> for u8 {
 ///
 /// Enum corresponds to the required integer value
 #[cfg_attr(
-    feature = "dbus",
+    all(feature = "dbus", target_os = "linux"),
     derive(Type, Value, OwnedValue),
     zvariant(signature = "s")
 )]
@@ -250,7 +250,7 @@ impl From<Direction> for i32 {
 
 /// Enum of modes that convert to the actual number required by a USB HID packet
 #[cfg_attr(
-    feature = "dbus",
+    all(feature = "dbus", target_os = "linux"),
     derive(Type, Value, OwnedValue),
     zvariant(signature = "u")
 )]
@@ -359,7 +359,7 @@ impl From<AuraEffect> for AuraModeNum {
     }
 }
 
-#[cfg(feature = "dbus")]
+#[cfg(all(feature = "dbus", target_os = "linux"))]
 impl zbus::zvariant::Basic for AuraModeNum {
     const SIGNATURE_CHAR: char = 'u';
     const SIGNATURE_STR: &'static str = "u";
@@ -367,7 +367,7 @@ impl zbus::zvariant::Basic for AuraModeNum {
 
 /// Base effects have no zoning, while multizone is 1-4
 #[cfg_attr(
-    feature = "dbus",
+    all(feature = "dbus", target_os = "linux"),
     derive(Type, Value, OwnedValue),
     zvariant(signature = "u")
 )]
@@ -437,7 +437,7 @@ impl From<AuraZone> for i32 {
 /// ```rust
 /// // let bytes: [u8; LED_MSG_LEN] = mode.into();
 /// ```
-#[cfg_attr(feature = "dbus", derive(Type, Value, OwnedValue))]
+#[cfg_attr(all(feature = "dbus", target_os = "linux"), derive(Type, Value, OwnedValue))]
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct AuraEffect {
     /// The effect type

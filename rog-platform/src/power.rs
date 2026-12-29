@@ -1,9 +1,16 @@
+#[cfg(target_os = "linux")]
 use std::path::PathBuf;
 
+#[cfg(target_os = "linux")]
 use log::{info, warn};
 
 use crate::error::{PlatformError, Result};
+#[cfg(target_os = "linux")]
 use crate::{attr_num, to_device};
+#[cfg(not(target_os = "linux"))]
+use crate::backend::{default_backend, PlatformBackend};
+#[cfg(not(target_os = "linux"))]
+use std::sync::Arc;
 
 /// sysfs power_supply attributes are reported in micro-units (uW, uWh, uA,
 /// uAh, uV)
@@ -16,6 +23,7 @@ const MICRO: f64 = 1_000_000.0;
 /// - `gpu_mux`
 /// - `keyboard_mode`, set keyboard RGB mode and speed
 /// - `keyboard_state`, set keyboard power states
+#[cfg(target_os = "linux")]
 #[derive(Debug, PartialEq, Eq, PartialOrd, Clone)]
 pub struct AsusPower {
     mains: PathBuf,
@@ -23,6 +31,7 @@ pub struct AsusPower {
     usb: Option<PathBuf>,
 }
 
+#[cfg(target_os = "linux")]
 impl AsusPower {
     attr_num!("charge_control_end_threshold", battery, u8);
 
@@ -261,6 +270,76 @@ impl AsusPower {
         let minutes = total_minutes % 60;
 
         Ok(Some((is_charging, hours, minutes)))
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+#[derive(Clone)]
+pub struct AsusPower {
+    backend: Arc<dyn PlatformBackend>,
+}
+
+#[cfg(not(target_os = "linux"))]
+impl std::fmt::Debug for AsusPower {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AsusPower")
+            .field("backend", &self.backend.name())
+            .finish()
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+impl AsusPower {
+    pub fn new() -> Result<Self> {
+        Ok(Self { backend: default_backend() })
+    }
+
+    pub fn backend(&self) -> Arc<dyn PlatformBackend> {
+        self.backend.clone()
+    }
+
+    pub fn has_battery(&self) -> bool {
+        self.backend.battery_present()
+    }
+
+    pub fn has_charge_control_end_threshold(&self) -> bool {
+        self.backend.supports("charge_control_end_threshold")
+    }
+
+    pub fn get_charge_control_end_threshold(&self) -> Result<u8> {
+        self.backend.charge_limit_get()
+    }
+
+    pub fn set_charge_control_end_threshold(&self, limit: u8) -> Result<()> {
+        self.backend.charge_limit_set(limit)
+    }
+
+    pub fn get_battery_status(&self) -> Result<String> {
+        self.backend.battery_status()
+    }
+
+    pub fn get_battery_cycle_count(&self) -> Result<i32> {
+        Err(PlatformError::NotSupported)
+    }
+
+    pub fn get_battery_health(&self) -> Result<u8> {
+        Err(PlatformError::NotSupported)
+    }
+
+    pub fn get_battery_power_consumption(&self) -> Result<f32> {
+        Err(PlatformError::NotSupported)
+    }
+
+    pub fn get_battery_remaining_energy_wh(&self) -> Result<f64> {
+        Err(PlatformError::NotSupported)
+    }
+
+    pub fn get_battery_full_energy_wh(&self) -> Result<f64> {
+        Err(PlatformError::NotSupported)
+    }
+
+    pub fn get_battery_time_estimate(&self) -> Result<Option<(bool, i32, i32)>> {
+        Ok(None)
     }
 }
 

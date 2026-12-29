@@ -5,7 +5,7 @@ use std::ops::{BitAnd, BitOr};
 
 use log::warn;
 use serde::{Deserialize, Serialize};
-#[cfg(feature = "dbus")]
+#[cfg(all(feature = "dbus", target_os = "linux"))]
 use zbus::zvariant::{OwnedValue, Type, Value};
 
 use crate::aura_detection::LedSupportData;
@@ -15,7 +15,7 @@ use crate::{AuraDeviceType, PowerZones};
 /// - 2021+, the struct is a single zone with 4 states
 /// - pre-2021, the struct is 1 or 2 zones and 3 states
 /// - Tuf, the struct is 1 zone and 4 states
-#[cfg_attr(feature = "dbus", derive(Type, Value, OwnedValue))]
+#[cfg_attr(all(feature = "dbus", target_os = "linux"), derive(Type, Value, OwnedValue))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuraPowerState {
     pub zone: PowerZones,
@@ -151,7 +151,7 @@ impl AuraPowerState {
     }
 }
 
-#[cfg_attr(feature = "dbus", derive(Type, Value, OwnedValue))]
+#[cfg_attr(all(feature = "dbus", target_os = "linux"), derive(Type, Value, OwnedValue))]
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaptopAuraPower {
     pub states: Vec<AuraPowerState>,

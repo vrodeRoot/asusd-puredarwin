@@ -3,7 +3,7 @@ use std::str::FromStr;
 
 use dmi_id::DMIID;
 use serde::{Deserialize, Serialize};
-#[cfg(feature = "dbus")]
+#[cfg(all(feature = "dbus", target_os = "linux"))]
 use zbus::zvariant::Type;
 use zbus::zvariant::{OwnedValue, Value};
 
@@ -106,7 +106,7 @@ impl FromStr for SlashType {
     }
 }
 
-#[cfg_attr(feature = "dbus", derive(Type, Value, OwnedValue))]
+#[cfg_attr(all(feature = "dbus", target_os = "linux"), derive(Type, Value, OwnedValue))]
 #[derive(Debug, Default, PartialEq, Eq, Copy, Clone, Deserialize, Serialize)]
 pub enum SlashMode {
     Static = 0x06,
@@ -229,7 +229,7 @@ impl SlashMode {
     }
 }
 
-#[cfg_attr(feature = "dbus", derive(Type))]
+#[cfg_attr(all(feature = "dbus", target_os = "linux"), derive(Type))]
 #[derive(Debug, PartialEq, Eq, Copy, Clone, Deserialize, Serialize)]
 pub struct DeviceState {
     pub slash_enabled: bool,
