@@ -1,0 +1,159 @@
+# asusctl для PureDarwin (XNU x86_64)
+
+[English](README.md) | [Русский](README.ru.md)
+
+Порт [`OpenGamingCollective/asusctl`](https://github.com/OpenGamingCollective/asusctl) на PureDarwin.
+Этот форк сохраняет существующую реализацию для Linux и добавляет
+пользовательский стек Darwin без GUI для `asusd` и `asusctl`.
+
+> **Статус:** userspace-порт реализован и проверен в QEMU PureDarwin
+> с mock-fallback. Драйвер `AsusWMI.kext` запланирован, но пока не включён
+> в репозиторий; для реального управления ACPI/WMI на физическом ноутбуке
+> ASUS нужен этот kext.
+
+> [!NOTE]
+> Этот порт на PureDarwin и его документация написаны с помощью ИИ
+> (AI-assisted development). Все изменения требуют ручной проверки и
+> тестирования на реальном железе.
+
+## Что изменилось по сравнению с upstream
+
+- **Без D-Bus на Darwin.** `rog-ipc` заменяет `zbus`/`rog-dbus` на
+  JSON-сообщения, разделённые переводом строки, через Unix-сокет
+  (`/var/run/asusd.sock`, переопределяется через `ASUSD_SOCKET`).
+- **Без GUI и симуляторов.** `rog-control-center` (GTK/Slint), `simulators`
+  (SDL2), `asusd-user` и `asus-shutdown` исключены из workspace.
+- **Код Linux сохранён.** Linux-пути остаются под
+  `#[cfg(target_os = "linux")]`; код macOS/Darwin использует
+  `#[cfg(target_os = "macos")]`.
+- **Платформенный backend Darwin.** В `rog-platform` есть `PlatformBackend`
+  с `LinuxBackend`, `DarwinBackend` и файловым `MockBackend`.
+  `DarwinBackend` обращается к опциональному IOKit-сервису `AsusWMI` и
+  переходит на `/tmp/asusd-mock.json`, если сервис или ACPI-методы недоступны.
+- **IOKit HID.** `rog-platform::hid_raw` использует `IOHIDDevice` для ASUS
+  VID `0x0b05` и PID `0x1866`, `0x19b6`, `0x1854`, `0x1869`, `0x1862`,
+  с fallback через `IOServiceOpen` + `IOConnectCallMethod(13)`. При
+  отсутствии железа пишется warning, паники нет.
+- **DMI без sysfs.** `dmi-id` использует `sysctlbyname`/`ioreg` вместо
+  `/sys/class/dmi/id/*`. Для детерминированных тестов задаётся
+  `ROG_MOCK_BOARD`.
+- **launchd-сервис.** `asusd/launchd/org.asuslinux.asusd.plist` — задача
+  launchd (сокет `/var/run/asusd.sock`, конфиг `/usr/local/etc/asusd`,
+  лог `/var/log/asusd.log`).
+
+## Поддерживаемые функции (Darwin)
+
+Только whitelisted-поверхность оборудования:
+
+- **Лимит зарядки батареи:** WMI DevID `0x00120057`, диапазон `40..=100`.
+- **Профили платформы:** `Quiet`, `Balanced`, `Performance` через DevID
+  `0x00120075` / `0x00110019`, когда их предоставляет kext; иначе mock.
+- **Статус батареи:** `ioreg` `AppleSmartBattery` с mock-fallback.
+- **Подсветка Aura:** состояние через IPC и попытки записи через IOKit HID;
+  в QEMU используется mock.
+- **Яркость:** mock-состояние в демоне (`0..=100`).
+
+Явно не реализовано на Darwin: доступ к портам EC, управление вентиляторами
+и кривые вентиляторов, AniMe Matrix, Slash LED bar, SCSI LEDs,
+firmware/armoury-атрибуты, переключение GPU MUX. Эти команды CLI выводят
+понятное сообщение о неподдерживаемости.
+
+## Архитектура
+
+| Путь | Назначение |
+| --- | --- |
+| `asusd/src/darwin.rs` | IPC-демон Darwin, конфиг, сигналы, mock-состояние |
+| `asusctl/src/darwin_main.rs` | CLI Darwin поверх `rog-ipc` |
+| `rog-ipc/` | JSON-клиент/сервер через Unix-сокет (`ASUSD_SOCKET`) |
+| `rog-platform/src/backend.rs` | `PlatformBackend`, `DarwinBackend`, `LinuxBackend`, mock |
+| `rog-platform/src/hid_raw.rs` | Linux hidraw + Darwin IOKit `IOHIDDevice` |
+| `dmi-id/` | Linux sysfs + Darwin sysctl/ioreg |
+| `config-traits/` | Пути конфигурации с fallback без паник |
+| `asusd/launchd/` | Задача launchd для `asusd` |
+| `docs/PUREDARWIN.md` | Заметки по порту и тестированию |
+
+## Сборка
+
+Требования: стабильный тулчейн Rust, Cargo, target `x86_64-apple-darwin`
+и `rust-lld` (или совместимый Mach-O линкер). В `.cargo/config.toml` указана
+схема кросс-сборки со stub-SDK в `/tmp/apple-sdk/System/Library/Frameworks`;
+при необходимости поправь путь под свой SDK.
+
+```sh
+export PATH="$HOME/.cargo/bin:$PATH"
+rustup target add x86_64-apple-darwin --toolchain stable
+RUSTUP_TOOLCHAIN=stable-x86_64-unknown-linux-gnu \
+  cargo build --release --target x86_64-apple-darwin -p asusd -p asusctl
+```
+
+Результат:
+
+```text
+target/x86_64-apple-darwin/release/asusd
+target/x86_64-apple-darwin/release/asusctl
+```
+
+Полезные проверки:
+
+```sh
+cargo test -p rog_ipc
+cargo check --target x86_64-apple-darwin \
+  -p dmi_id -p rog_aura -p rog_anime -p rog_slash -p rog_profiles \
+  -p rog_platform -p asusd -p asusctl
+```
+
+## Запуск на PureDarwin
+
+Скопируй `asusd` и `asusctl` в гостевую систему и запусти демон:
+
+```sh
+export ASUSD_SOCKET=/tmp/asusd.sock
+export ASUSD_CONFIG_DIR=/tmp/asusd-config
+export RUST_LOG=info
+./asusd &
+./asusctl info
+```
+
+Основные smoke-команды:
+
+```sh
+./asusctl profile list
+./asusctl profile get
+./asusctl profile set performance
+./asusctl battery info
+./asusctl battery limit 80
+./asusctl aura effect static -c ff0000
+```
+
+Для установки на реальную систему скопируй бинарники в `/usr/local/bin`
+и загрузи launchd-задачу:
+
+```sh
+install -m 755 asusd asusctl /usr/local/bin/
+install -m 644 asusd/launchd/org.asuslinux.asusd.plist /Library/LaunchDaemons/
+chown root:wheel /Library/LaunchDaemons/org.asuslinux.asusd.plist
+launchctl load -w /Library/LaunchDaemons/org.asuslinux.asusd.plist
+```
+
+Конфиг загружается из `/usr/local/etc/asusd`, затем из
+`/Library/Application Support/asusd`, с временным fallback. Переопределяется
+через `ASUSD_CONFIG_DIR`.
+
+## Тестирование
+
+- Локальный QEMU-харнесс PureDarwin (`test_qemu.sh`, игнорируется git)
+  загружает `/tmp/puredarwin-test.img`, отдаёт бинарники по HTTP на
+  `10.0.2.2:8080`, запускает `asusd` в mock-режиме и управляет `asusctl`;
+  отчёт пишется в `/tmp/opencode/qemu_report.txt`.
+- `cargo check --target x86_64-apple-darwin` на хосте проверяет Darwin-крейты;
+  `cargo test -p rog_ipc` проверяет IPC-фрейминг.
+- Для `cargo check` под Linux нужны dev-файлы `libudev` на хосте.
+
+## Upstream и лицензия
+
+Основано на [OpenGamingCollective/asusctl](https://github.com/OpenGamingCollective/asusctl).
+Заметки по архитектуре порта — в [docs/PUREDARWIN.md](docs/PUREDARWIN.md).
+Лицензия — [Mozilla Public License 2.0 (MPL-2.0)](LICENSE).
+
+ASUS и ROG — зарегистрированные торговые марки ASUSTeK Computer Inc.
+Упоминания используются только для идентификации оборудования.

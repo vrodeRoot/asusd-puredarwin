@@ -1,5 +1,7 @@
 # asusctl for PureDarwin (XNU x86_64)
 
+[English](README.md) | [Русский](README.ru.md)
+
 PureDarwin port of [`OpenGamingCollective/asusctl`](https://github.com/OpenGamingCollective/asusctl).
 This fork keeps the existing Linux implementation and adds a non-GUI Darwin
 userspace stack for `asusd` and `asusctl`.
