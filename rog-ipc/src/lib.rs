@@ -158,6 +158,69 @@ impl Server {
         &self.path
     }
 
+    /// Accept connections until `stop` becomes true, dispatching each request
+    /// to `handler`. Used by daemons that integrate with launchd or signal
+    /// handlers instead of running forever.
+    pub fn run_until<F>(
+        &self,
+        stop: &std::sync::atomic::AtomicBool,
+        handler: F,
+    ) -> Result<(), IpcError>
+    where
+        F: Fn(&Request) -> Result<Value, String> + Send + Sync + 'static,
+    {
+        self.listener.set_nonblocking(true)?;
+        let handler = std::sync::Arc::new(handler);
+        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            match self.listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let handler = handler.clone();
+                    std::thread::spawn(move || {
+                        let mut reader = match stream.try_clone() {
+                            Ok(s) => BufReader::new(s),
+                            Err(e) => {
+                                log::warn!("IPC clone error: {e}");
+                                return;
+                            }
+                        };
+                        loop {
+                            let mut line = String::new();
+                            match reader.read_line(&mut line) {
+                                Ok(0) | Err(_) => break,
+                                Ok(_) => {}
+                            }
+                            let req: Request = match serde_json::from_str(line.trim_end()) {
+                                Ok(r) => r,
+                                Err(e) => {
+                                    let resp = Response::err(0, format!("bad request: {e}"));
+                                    let _ = write_message(&mut stream, &resp);
+                                    continue;
+                                }
+                            };
+                            let resp = match handler(&req) {
+                                Ok(result) => Response::ok(req.id, result),
+                                Err(e) => Response::err(req.id, e),
+                            };
+                            if let Err(e) = write_message(&mut stream, &resp) {
+                                log::warn!("IPC write error: {e}");
+                                break;
+                            }
+                        }
+                    });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(e) => {
+                    log::warn!("IPC accept error: {e}");
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Accept connections forever, dispatching each request to `handler`.
     pub fn run<F>(&self, handler: F) -> Result<(), IpcError>
     where

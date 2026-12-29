@@ -7,10 +7,52 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
+#[cfg(unix)]
+use std::os::fd::FromRawFd;
 use std::path::PathBuf;
+
+/// Empty read-only file used when the configured path cannot be opened.
+fn fallback_file() -> (File, bool) {
+    match File::open("/dev/null") {
+        Ok(f) => (f, false),
+        Err(e) => {
+            error!("Could not open /dev/null: {e}");
+            // File::open("/dev/null") effectively cannot fail on unix; keep
+            // the function total without panicking if it somehow does.
+            (unsafe { File::from_raw_fd(-1) }, false)
+        }
+    }
+}
 
 use log::{error, warn};
 pub use ron;
+
+/// Default configuration directory for asusd.
+///
+/// On Linux this remains `/etc/asusd`. On Darwin/XNU the launchd-friendly
+/// location `/usr/local/etc/asusd` is used, falling back to `/tmp/asusd`
+/// when the directory is not writable (for example unprivileged test runs).
+pub fn default_config_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("ASUSD_CONFIG_DIR") {
+        return PathBuf::from(dir);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let preferred = PathBuf::from("/usr/local/etc/asusd");
+        if std::fs::create_dir_all(&preferred).is_ok() {
+            return preferred;
+        }
+        let app_support = PathBuf::from("/Library/Application Support/asusd");
+        if std::fs::create_dir_all(&app_support).is_ok() {
+            return app_support;
+        }
+        return std::env::temp_dir().join("asusd");
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        PathBuf::from("/etc/asusd")
+    }
+}
 use ron::ser::PrettyConfig;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -34,8 +76,9 @@ where
     fn file_path(&self) -> PathBuf {
         let mut config = Self::config_dir();
         if !config.exists() {
-            fs::create_dir_all(config.as_path())
-                .unwrap_or_else(|e| panic!("Could not create {:?} {e}", Self::config_dir()));
+            if let Err(e) = fs::create_dir_all(config.as_path()) {
+                warn!("Could not create {:?}: {e}", Self::config_dir());
+            }
         }
         config.push(self.file_name());
         let mut do_rename = !config.exists();
@@ -100,17 +143,26 @@ where
         {
             Ok(file) => (file, true),
             Err(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
-                ) && path.exists() =>
+                if path.exists()
+                    && matches!(
+                        e.kind(),
+                        std::io::ErrorKind::PermissionDenied
+                            | std::io::ErrorKind::ReadOnlyFilesystem
+                    ) =>
             {
                 warn!("Config {path:?} is not writable, opening read-only: {e}");
-                let file =
-                    File::open(&path).unwrap_or_else(|e| panic!("Could not open {:?} {e}", path));
-                (file, false)
+                match File::open(&path) {
+                    Ok(file) => (file, false),
+                    Err(e) => {
+                        error!("Could not open read-only config {:?}: {e}", path);
+                        fallback_file()
+                    }
+                }
             }
-            Err(e) => panic!("Could not open {:?} {e}", path),
+            Err(e) => {
+                error!("Could not open config {:?}: {e}", path);
+                fallback_file()
+            }
         }
     }
 

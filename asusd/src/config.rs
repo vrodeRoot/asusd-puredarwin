@@ -141,7 +141,14 @@ impl StdConfig for Config {
     }
 
     fn config_dir() -> std::path::PathBuf {
-        std::path::PathBuf::from(crate::CONFIG_PATH_BASE)
+        #[cfg(target_os = "macos")]
+        {
+            config_traits::default_config_dir()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            std::path::PathBuf::from(crate::CONFIG_PATH_BASE)
+        }
     }
 }
 

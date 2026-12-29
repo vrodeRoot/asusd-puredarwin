@@ -2,14 +2,14 @@ use std::fmt::Display;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
-#[cfg(feature = "dbus")]
+#[cfg(all(all(feature = "dbus", target_os = "linux"), target_os = "linux"))]
 use zbus::zvariant::{OwnedValue, Type, Value};
 
 use crate::error::Error;
 use crate::scsi::{apply_task, dir_task, mode_task, rgb_task, save_task, speed_task};
 use crate::sg::Task;
 
-#[cfg_attr(feature = "dbus", derive(Type, Value, OwnedValue))]
+#[cfg_attr(all(all(feature = "dbus", target_os = "linux"), target_os = "linux"), derive(Type, Value, OwnedValue))]
 #[derive(Debug, Clone, PartialEq, Eq, Copy, Deserialize, Serialize)]
 pub struct Colour {
     pub r: u8,
@@ -57,7 +57,7 @@ impl From<Colour> for [u8; 3] {
 
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[cfg_attr(
-    feature = "dbus",
+    all(feature = "dbus", target_os = "linux"),
     derive(Type, Value, OwnedValue),
     zvariant(signature = "u")
 )]
@@ -96,7 +96,7 @@ impl From<Direction> for u8 {
 }
 
 #[cfg_attr(
-    feature = "dbus",
+    all(feature = "dbus", target_os = "linux"),
     derive(Type, Value, OwnedValue),
     zvariant(signature = "s")
 )]
@@ -152,7 +152,7 @@ impl From<u8> for Speed {
 
 /// Enum of modes that convert to the actual number required by a USB HID packet
 #[cfg_attr(
-    feature = "dbus",
+    all(feature = "dbus", target_os = "linux"),
     derive(Type, Value, OwnedValue),
     zvariant(signature = "u")
 )]
@@ -178,7 +178,7 @@ pub enum AuraMode {
     DoubleFade = 14,
 }
 
-#[cfg(feature = "dbus")]
+#[cfg(all(all(feature = "dbus", target_os = "linux"), target_os = "linux"))]
 impl zbus::zvariant::Basic for AuraMode {
     const SIGNATURE_CHAR: char = 'u';
     const SIGNATURE_STR: &'static str = "u";
@@ -301,7 +301,7 @@ impl From<AuraEffect> for AuraMode {
 }
 
 /// Default factory modes structure.
-#[cfg_attr(feature = "dbus", derive(Type, Value, OwnedValue))]
+#[cfg_attr(all(all(feature = "dbus", target_os = "linux"), target_os = "linux"), derive(Type, Value, OwnedValue))]
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct AuraEffect {
     /// The effect type

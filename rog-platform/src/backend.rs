@@ -497,11 +497,14 @@ pub mod darwin {
         }
 
         fn battery_present(&self) -> bool {
-            false
+            battery_info().map(|(present, _)| present).unwrap_or(false)
         }
 
         fn battery_status(&self) -> Result<String> {
-            self.mock.battery_status()
+            match battery_info() {
+                Some((true, status)) => Ok(status),
+                Some((false, _)) | None => self.mock.battery_status(),
+            }
         }
 
         fn supports(&self, feature: &str) -> bool {
@@ -510,6 +513,53 @@ pub mod darwin {
                 _ => false,
             }
         }
+    }
+
+    /// Read battery state from the IORegistry `AppleSmartBattery` node via
+    /// `ioreg`. Returns `None` when the tool is unavailable or reports no
+    /// battery (for example in QEMU).
+    fn battery_info() -> Option<(bool, String)> {
+        let output = std::process::Command::new("ioreg")
+            .args(["-r", "-c", "AppleSmartBattery", "-d", "1"])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let installed = text.lines().any(|l| {
+            let l = l.trim();
+            l.contains("\"BatteryInstalled\" = Yes") || l.contains("\"BatteryInstalled\"=Yes")
+        });
+        if !installed {
+            return Some((false, "Emulated".to_string()));
+        }
+        let current = parse_ioreg_u64(&text, "CurrentCapacity").unwrap_or(0);
+        let max = parse_ioreg_u64(&text, "MaxCapacity").unwrap_or(100).max(1);
+        let pct = (current.saturating_mul(100) / max).min(100);
+        let charging = text
+            .lines()
+            .any(|l| l.contains("\"IsCharging\" = Yes") || l.contains("\"IsCharging\"=Yes"));
+        let status = if charging {
+            format!("Charging ({pct}%)")
+        } else {
+            format!("Discharging ({pct}%)")
+        };
+        Some((true, status))
+    }
+
+    fn parse_ioreg_u64(text: &str, key: &str) -> Option<u64> {
+        for line in text.lines() {
+            if line.contains(key) {
+                if let Some((_, rhs)) = line.split_once('=') {
+                    let value = rhs.trim().trim_matches('"');
+                    if let Ok(v) = value.parse::<u64>() {
+                        return Some(v);
+                    }
+                }
+            }
+        }
+        None
     }
 
     pub use super::FileMockBackend as MockBackend;

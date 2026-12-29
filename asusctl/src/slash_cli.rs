@@ -1,5 +1,7 @@
 use argh::FromArgs;
+#[cfg(target_os = "linux")]
 use rog_dbus::find_iface_blocking;
+#[cfg(target_os = "linux")]
 use rog_dbus::zbus_slash::SlashProxyBlocking;
 use rog_slash::SlashMode;
 
@@ -66,6 +68,7 @@ pub struct SlashSetCommand {
 #[argh(subcommand, name = "list", description = "list available animations")]
 pub struct SlashListCommand {}
 
+#[cfg(target_os = "linux")]
 pub fn handle_slash_set(cmd: &SlashSetCommand) -> Result<(), Box<dyn std::error::Error>> {
     if cmd.brightness.is_none()
         && cmd.interval.is_none()
@@ -119,6 +122,7 @@ pub fn handle_slash_set(cmd: &SlashSetCommand) -> Result<(), Box<dyn std::error:
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 pub fn handle_slash_get() -> Result<(), Box<dyn std::error::Error>> {
     let slashes = find_iface_blocking::<SlashProxyBlocking>("xyz.ljones.Slash")?;
     for proxy in &slashes {
@@ -155,6 +159,7 @@ pub fn handle_slash_get() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 pub fn handle_slash_list() {
     let res = SlashMode::list();
     for p in &res {

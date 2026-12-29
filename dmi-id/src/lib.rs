@@ -208,6 +208,20 @@ impl DMIID {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mock_board_override() {
+        unsafe {
+            std::env::set_var("ROG_MOCK_BOARD", "ROG-TEST-BOARD");
+        }
+        let dmi = DMIID::new().unwrap();
+        assert_eq!(dmi.board_name, "ROG-TEST-BOARD");
+        assert_eq!(dmi.product_name, "ROG-TEST-BOARD");
+        unsafe {
+            std::env::remove_var("ROG_MOCK_BOARD");
+        }
+    }
+
     #[test]
     #[ignore = "Does not run in docker images"]
     fn dmi_sysfs_properties_not_unknown() {

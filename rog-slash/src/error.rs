@@ -21,6 +21,7 @@ pub enum SlashError {
     ParseError(String),
 }
 
+#[cfg(all(feature = "dbus", target_os = "linux"))]
 impl From<SlashError> for zbus::fdo::Error {
     fn from(err: SlashError) -> Self {
         zbus::fdo::Error::Failed(format!("{}", err))

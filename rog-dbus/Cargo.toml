@@ -9,7 +9,7 @@ homepage.workspace = true
 edition.workspace = true
 description = "dbus interface methods for asusctl"
 
-[dependencies]
+[target.'cfg(target_os = "linux")'.dependencies]
 asusd = { path = "../asusd" }
 rog_anime = { path = "../rog-anime", features = ["dbus"] }
 rog_scsi = { path = "../rog-scsi", features = ["dbus"] }

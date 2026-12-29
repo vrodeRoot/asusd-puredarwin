@@ -1,0 +1,302 @@
+//! Darwin/XNU CLI front-end for `asusctl`.
+//!
+//! Talks to `asusd` over the `rog-ipc` Unix socket instead of D-Bus. Commands
+//! unsupported by the Darwin backend print a clear message and exit cleanly.
+
+use std::error::Error;
+
+use env_logger::Env;
+use rog_aura::AuraEffect;
+use rog_ipc::Client;
+use rog_platform::platform::PlatformProfile;
+use serde_json::{json, Value};
+
+use crate::aura_cli::SetAuraBuiltin;
+use crate::cli_opts::*;
+
+type Res<T> = Result<T, Box<dyn Error>>;
+
+fn call(client: &mut Client, method: &str, params: Value) -> Res<Value> {
+    client.call(method, params).map_err(|e| e.to_string().into())
+}
+
+fn connect() -> Res<Client> {
+    Client::connect().map_err(|e| {
+        let path = rog_ipc::socket_path();
+        format!(
+            "Could not connect to asusd at {}: {e}. Is asusd running?",
+            path.display()
+        )
+        .into()
+    })
+}
+
+pub fn run() {
+    env_logger::Builder::from_env(Env::default().default_filter_or("warn,tracing=error"))
+        .format_timestamp(None)
+        .init();
+
+    let parsed: CliStart = argh::from_env();
+    if let Err(e) = dispatch(&parsed) {
+        println!("\nError: {e}\n");
+        print_info();
+    }
+}
+
+fn print_info() {
+    let dmi = dmi_id::DMIID::new().unwrap_or_default();
+    println!("Software version: {}", env!("CARGO_PKG_VERSION"));
+    println!("  Product family: {}", dmi.product_family.trim());
+    println!("      Board name: {}", dmi.board_name.trim());
+}
+
+fn dispatch(parsed: &CliStart) -> Res<()> {
+    let mut client = connect()?;
+    let version = call(&mut client, "version", json!({}))?;
+    let asusd_version = version.as_str().unwrap_or_default();
+    let self_version = env!("CARGO_PKG_VERSION");
+    if asusd_version != self_version {
+        return Err(format!(
+            "Version mismatch: asusctl = {self_version}, asusd = {asusd_version}"
+        )
+        .into());
+    }
+
+    match &parsed.command {
+        CliCommand::Aura(a) => match &a.command {
+            AuraSubCommand::Effect(mode) => handle_aura(&mut client, mode)?,
+            AuraSubCommand::PowerTuf(p) => {
+                call(&mut client, "aura_set_power", json!({"awake": p.awake, "boot": p.boot, "sleep": p.sleep, "shutdown": p.shutdown, "keyboard": p.keyboard, "lightbar": p.lightbar}))?;
+                println!("Aura power state updated (mock backend)");
+            }
+            AuraSubCommand::Power(_) => {
+                call(&mut client, "aura_set_power", json!({"zone": "keyboard"}))?;
+                println!("Aura power state updated (mock backend)");
+            }
+        },
+        CliCommand::Brightness(cmd) => handle_brightness(&mut client, cmd)?,
+        CliCommand::Profile(cmd) => handle_profile(&mut client, cmd)?,
+        CliCommand::Battery(cmd) => handle_battery(&mut client, cmd)?,
+        CliCommand::Info(info) => handle_info(&mut client, info)?,
+        CliCommand::Armoury(_) => {
+            println!("asus-armoury firmware attributes are not supported on Darwin");
+        }
+        CliCommand::FanCurve(_) => {
+            println!("Fan-curve control is not supported on Darwin (no EC access)");
+        }
+        CliCommand::Backlight(_) => {
+            println!("Screenpad backlight control is not supported on Darwin");
+        }
+        CliCommand::Anime(_) => {
+            println!("AniMe Matrix control is not supported on Darwin");
+        }
+        CliCommand::Slash(_) => {
+            println!("Slash LED bar control is not supported on Darwin");
+        }
+        CliCommand::Scsi(_) => {
+            println!("SCSI LED control is not supported on Darwin");
+        }
+        CliCommand::XgmLed(_) => {
+            println!("XG Mobile LED control is not supported on Darwin");
+        }
+    }
+    Ok(())
+}
+
+fn handle_aura(client: &mut Client, mode: &LedModeCommand) -> Res<()> {
+    const MODES: [&str; 12] = [
+        "Static",
+        "Breathe",
+        "RainbowCycle",
+        "RainbowWave",
+        "Star",
+        "Rain",
+        "Highlight",
+        "Laser",
+        "Ripple",
+        "Pulse",
+        "Comet",
+        "Flash",
+    ];
+    if mode.command.is_none() && !mode.prev_mode && !mode.next_mode {
+        println!("Missing arg or command; run 'asusctl aura --help' for usage");
+        println!("Available modes:");
+        for m in MODES {
+            println!("  {m}");
+        }
+        return Ok(());
+    }
+    if mode.next_mode && mode.prev_mode {
+        println!("Please specify either next or previous");
+        return Ok(());
+    }
+    if mode.next_mode || mode.prev_mode {
+        let current = call(client, "aura_get_mode", json!({}))?;
+        let cur = current
+            .get("mode")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Static");
+        let pos = MODES.iter().position(|m| *m == cur).unwrap_or(0);
+        let next = if mode.next_mode {
+            (pos + 1) % MODES.len()
+        } else {
+            (pos + MODES.len() - 1) % MODES.len()
+        };
+        let target = MODES[next];
+        call(client, "aura_set_mode", json!({"mode": target}))?;
+        println!("Aura mode set to {target}");
+        return Ok(());
+    }
+    if let Some(cmd) = mode.command.as_ref() {
+        let effect: AuraEffect = AuraEffect::from(cmd);
+        let mode_name = <&str>::from(&effect.mode);
+        let value = serde_json::to_value(&effect)?;
+        call(client, "aura_set_effect", value)?;
+        println!("Aura effect set to {mode_name} (colour1={:?})", effect.colour1);
+    }
+    Ok(())
+}
+
+fn handle_brightness(client: &mut Client, cmd: &BrightnessCommand) -> Res<()> {
+    let current = call(client, "brightness_get", json!({}))?
+        .as_u64()
+        .unwrap_or(0) as u8;
+    match &cmd.command {
+        BrightnessSubCommand::Get(_) => {
+            println!("Current keyboard led brightness: {}", current);
+        }
+        BrightnessSubCommand::Set(s) => {
+            if let Some(level) = s.level.level() {
+                call(client, "brightness_set", json!({"level": level}))?;
+                println!("Keyboard led brightness set to {level}");
+            } else {
+                println!("Current keyboard led brightness: {}", current);
+            }
+        }
+        BrightnessSubCommand::Next(_) => {
+            let next = current.saturating_add(20).min(100);
+            call(client, "brightness_set", json!({"level": next}))?;
+            println!("Keyboard led brightness set to {next}");
+        }
+        BrightnessSubCommand::Prev(_) => {
+            let prev = current.saturating_sub(20);
+            call(client, "brightness_set", json!({"level": prev}))?;
+            println!("Keyboard led brightness set to {prev}");
+        }
+    }
+    Ok(())
+}
+
+fn handle_profile(client: &mut Client, cmd: &ProfileCommand) -> Res<()> {
+    let choices: Vec<PlatformProfile> = call(client, "platform_profile_choices", json!({}))?
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|v| v.as_str().and_then(|s| s.parse().ok()))
+        .collect();
+    let current_str = call(client, "platform_profile_get", json!({}))?;
+    let current: PlatformProfile = current_str
+        .as_str()
+        .unwrap_or("balanced")
+        .parse()
+        .unwrap_or(PlatformProfile::Balanced);
+
+    match &cmd.command {
+        ProfileSubCommand::Next(_) => {
+            let next = PlatformProfile::next(current, &choices);
+            call(client, "platform_profile_set", json!({"profile": <&str>::from(next)}))?;
+            println!("Active profile: {next:?}");
+        }
+        ProfileSubCommand::Set(s) => {
+            let name = <&str>::from(s.profile);
+            if s.ac {
+                call(client, "platform_profile_ac_set", json!({"profile": name}))?;
+                println!("AC profile set to {:?}", s.profile);
+            }
+            if s.battery {
+                call(client, "platform_profile_battery_set", json!({"profile": name}))?;
+                println!("Battery profile set to {:?}", s.profile);
+            }
+            if !s.ac && !s.battery {
+                call(client, "platform_profile_set", json!({"profile": name}))?;
+                println!("Active profile: {:?}", s.profile);
+            }
+        }
+        ProfileSubCommand::List(_) => {
+            for p in &choices {
+                println!("{p:?}");
+            }
+        }
+        ProfileSubCommand::Get(_) => {
+            println!("Active profile: {current:?}");
+            println!();
+            println!("AC profile {:?}", current);
+            println!("Battery profile {:?}", current);
+        }
+        ProfileSubCommand::Tuning(t) => match t.enable {
+            Some(v) => {
+                call(client, "tuning_set", json!({"enable": v}))?;
+                println!(
+                    "Profile tuning {}",
+                    if v { "enabled" } else { "disabled" }
+                );
+            }
+            None => {
+                let v = call(client, "tuning_get", json!({}))?;
+                println!("Profile tuning: {}", v.as_bool().unwrap_or(false));
+            }
+        },
+    }
+    Ok(())
+}
+
+fn handle_battery(client: &mut Client, cmd: &BatteryCommand) -> Res<()> {
+    match &cmd.command {
+        BatterySubCommand::Limit(l) => {
+            call(client, "charge_limit_set", json!({"limit": l.limit}))?;
+            println!("Current battery charge limit: {}%", l.limit);
+        }
+        BatterySubCommand::OneShot(o) => {
+            if let Some(p) = o.percent {
+                call(client, "charge_limit_set", json!({"limit": p}))?;
+            }
+            call(client, "one_shot_full_charge", json!({}))?;
+            println!("One-shot full charge requested (mock backend)");
+        }
+        BatterySubCommand::Info(_) => {
+            let limit = call(client, "charge_limit_get", json!({}))?;
+            println!("Current battery charge limit: {}%", limit);
+        }
+    }
+    Ok(())
+}
+
+fn handle_info(client: &mut Client, info_opt: &InfoCommand) -> Res<()> {
+    let info = call(client, "info", json!({}))?;
+    println!("asusctl v{}", env!("CARGO_PKG_VERSION"));
+    println!();
+    print_info();
+    println!();
+    println!("Backend: {}", info["backend"].as_str().unwrap_or("unknown"));
+    println!(
+        "Platform profile: {}",
+        info["platform_profile"].as_str().unwrap_or("unknown")
+    );
+    println!("Battery charge limit: {}%", info["charge_limit"]);
+    println!(
+        "Battery status: {}",
+        info["battery_status"].as_str().unwrap_or("unknown")
+    );
+
+    if info_opt.show_supported {
+        let interfaces = call(client, "supported_interfaces", json!({}))?;
+        let properties = call(client, "supported_properties", json!({}))?;
+        println!("Supported Core Functions:\n{interfaces:#?}");
+        println!("Supported Platform Properties:\n{properties:#?}");
+    }
+    Ok(())
+}
+
+#[allow(dead_code)]
+fn _keep_builtin(_: &SetAuraBuiltin) {}

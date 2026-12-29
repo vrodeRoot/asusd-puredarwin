@@ -4,8 +4,7 @@ use std::str::FromStr;
 use dmi_id::DMIID;
 use serde::{Deserialize, Serialize};
 #[cfg(all(feature = "dbus", target_os = "linux"))]
-use zbus::zvariant::Type;
-use zbus::zvariant::{OwnedValue, Value};
+use zbus::zvariant::{OwnedValue, Type, Value};
 
 use crate::error::SlashError;
 use crate::usb::{PROD_ID1, PROD_ID1_STR, PROD_ID2, PROD_ID2_STR};

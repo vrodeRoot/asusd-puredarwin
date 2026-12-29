@@ -4,3 +4,11 @@
 # to build.
 [resolver]
 incompatible-rust-versions = "fallback"
+# Cross-compilation to PureDarwin/XNU. The SDK stubs under /tmp/apple-sdk
+# export the libSystem/IOKit/CoreFoundation symbols used by asusd/asusctl.
+[target.x86_64-apple-darwin]
+linker = "rust-lld"
+rustflags = [
+  "-C", "link-arg=-F/tmp/apple-sdk/System/Library/Frameworks",
+  "-C", "link-arg=-L/tmp/apple-sdk/System/Library/Frameworks/System.framework",
+]

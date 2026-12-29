@@ -13,6 +13,7 @@ use std::str::FromStr;
 use dmi_id::DMIID;
 use serde::{Deserialize, Serialize};
 #[cfg(all(feature = "dbus", target_os = "linux"))]
+#[cfg(all(feature = "dbus", target_os = "linux"))]
 use zbus::zvariant::{OwnedValue, Type, Value};
 
 use crate::AnimeType;

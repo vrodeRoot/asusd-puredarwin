@@ -69,6 +69,7 @@ impl From<DecodingError> for AnimeError {
     }
 }
 
+#[cfg(all(feature = "dbus", target_os = "linux"))]
 impl From<AnimeError> for zbus::fdo::Error {
     fn from(err: AnimeError) -> Self {
         zbus::fdo::Error::Failed(format!("{}", err))

@@ -1,3 +1,4 @@
+#![cfg(target_os = "linux")]
 pub use asusd::{DBUS_IFACE, DBUS_NAME, DBUS_PATH};
 use zbus::proxy::ProxyImpl;
 

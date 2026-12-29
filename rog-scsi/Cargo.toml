@@ -17,9 +17,9 @@ dbus = ["zbus"]
 [dependencies]
 libc.workspace = true
 serde.workspace = true
-zbus = { workspace = true, optional = true }
-
 # cli and logging
-
 ron = { workspace = true, optional = true }
 thiserror.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { workspace = true, optional = true }
