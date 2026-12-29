@@ -10,14 +10,14 @@
   (`PopHotkeyEvent`).
 
 ## Фаза 1: Аудит контракта `DarwinBackend` <-> `AsusWMI` и SDK окружения
-- [ ] 1. Зафиксировать в `docs/kext_contract.md` вызовы `WmiClient::open` (`IOServiceMatching("AsusWMI")`, `IOServiceOpen(..., type=0)`), `call(selector=0, [dev_id] -> [status])`, `call(selector=1, [limit])` и отсутствие struct-аргументов в `rog-platform/src/backend.rs`.
-- [ ] 2. Сверить коды `ASUS_WMI_DEVID_*` для `throttle_thermal_policy` (`0x00120075`), `platform_profile` (`0x00110019`) и лимита заряда (`0x00120057`) с `asus-wmi` и зафиксировать таблицу допустимых `dev_id`.
-- [ ] 3. Составить таблицу DevID для датчиков температур (`ASUS_WMI_DEVID_THERMAL_CTRL`/CPU/GPU temp), вентиляторов (`ASUS_WMI_DEVID_CPU_FAN_CTRL`/`GPU_FAN_CTRL`), GPU MUX/dGPU (`ASUS_WMI_DEVID_GPU_MUX`/EGPU/DGPU), яркости и клавиш (`AURA_POWER`/KBD backlight) с точными hex-значениями из Linux `asus-wmi.h`/`asus-armoury`.
-- [ ] 4. Проверить наличие XNU/IOKit-заголовков: `/tmp/xnu/iokit/IOKit/{IOService,IOUserClient,IOLocks}.h`, `/tmp/xnu/libkern/libkern/c++/OS{Object,Number,Data,Array,Dictionary}.h`, `/tmp/xnu/iokit/IOKit/IOKitKeys.h` и зафиксировать, что `IOACPIPlatformDevice.h` в них отсутствует.
-- [ ] 5. Проверить тулчейн хоста: `clang++` (22.x), `ld64.lld`, `llvm-otool`, `llvm-nm`, `llvm-lipo`, `iasl`, `acpidump`; зафиксировать версии в `docs/kext_contract.md`.
-- [ ] 6. Проверить состав `/tmp/apple-sdk` (только `System.tbd`, `IOKit.tbd`, `CoreFoundation.tbd`; нет `Kernel.framework`) и решить, какие заголовки и stub-библиотеки нужны для `MH_KEXT_BUNDLE`.
-- [ ] 7. Настроить сборку `MH_KEXT_BUNDLE` без Apple code-signing: `clang++ -arch x86_64 -fno-exceptions -fno-rtti -nostdlib -DKERNEL -DKERNEL_PRIVATE -DAPPLE -DNeXT` и линковку `ld64.lld -arch x86_64 -bundle -nostdlib -Wl,-kext`; проверить на пустом `.o`.
-- [ ] 8. Проверить, что PureDarwin-образ `/tmp/puredarwin-test.img` содержит `kextload`, `IOCatalogue`, `IOACPIPlatformDevice` и `AppleACPIPlatform`, и описать способ доставки `.kext` через `test_qemu.sh` (HTTP `10.0.2.2:8080` + ввод команд через QEMU monitor `sendkey`).
+- [x] 1. Зафиксировать в `docs/kext_contract.md` вызовы `WmiClient::open` (`IOServiceMatching("AsusWMI")`, `IOServiceOpen(..., type=0)`), `call(selector=0, [dev_id] -> [status])`, `call(selector=1, [limit])` и отсутствие struct-аргументов в `rog-platform/src/backend.rs`.
+- [x] 2. Сверить коды `ASUS_WMI_DEVID_*` для `throttle_thermal_policy` (`0x00120075`), `platform_profile` (`0x00110019`) и лимита заряда (`0x00120057`) с `asus-wmi` и зафиксировать таблицу допустимых `dev_id`.
+- [x] 3. Составить таблицу DevID для датчиков температур (`ASUS_WMI_DEVID_THERMAL_CTRL`/CPU/GPU temp), вентиляторов (`ASUS_WMI_DEVID_CPU_FAN_CTRL`/`GPU_FAN_CTRL`), GPU MUX/dGPU (`ASUS_WMI_DEVID_GPU_MUX`/EGPU/DGPU), яркости и клавиш (`AURA_POWER`/KBD backlight) с точными hex-значениями из Linux `asus-wmi.h`/`asus-armoury`.
+- [x] 4. Проверить наличие XNU/IOKit-заголовков: `/tmp/xnu/iokit/IOKit/{IOService,IOUserClient,IOLocks}.h`, `/tmp/xnu/libkern/libkern/c++/OS{Object,Number,Data,Array,Dictionary}.h`, `/tmp/xnu/iokit/IOKit/IOKitKeys.h` и зафиксировать, что `IOACPIPlatformDevice.h` в них отсутствует.
+- [x] 5. Проверить тулчейн хоста: `clang++` (22.x), `ld64.lld`, `llvm-otool`, `llvm-nm`, `llvm-lipo`, `iasl`, `acpidump`; зафиксировать версии в `docs/kext_contract.md`.
+- [x] 6. Проверить состав `/tmp/apple-sdk` (только `System.tbd`, `IOKit.tbd`, `CoreFoundation.tbd`; нет `Kernel.framework`) и решить, какие заголовки и stub-библиотеки нужны для `MH_KEXT_BUNDLE`.
+- [x] 7. Настроить сборку `MH_KEXT_BUNDLE` без Apple code-signing: `clang++ -arch x86_64 -fno-exceptions -fno-rtti -nostdlib -DKERNEL -DKERNEL_PRIVATE -DAPPLE -DNeXT` и линковку `ld64.lld -arch x86_64 -bundle -nostdlib -Wl,-kext`; проверить на пустом `.o`.
+- [x] 8. Проверить, что PureDarwin-образ `/tmp/puredarwin-test.img` содержит `kextload`, `IOCatalogue`, `IOACPIPlatformDevice` и `AppleACPIPlatform`, и описать способ доставки `.kext` через `test_qemu.sh` (HTTP `10.0.2.2:8080` + ввод команд через QEMU monitor `sendkey`).
 
 ## Фаза 2: Каркас IOKit-драйвера `AsusWMI.kext` и `Info.plist`
 - [ ] 9. Создать `kext/AsusWMI.h` с классом `AsusWMI : public IOService`, `OSDeclareDefaultStructors(AsusWMI)`, полями `_provider` (`IOACPIPlatformDevice *`), `_userClient` и объявлениями `probe/start/stop/free/message`.
