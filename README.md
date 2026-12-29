@@ -3,61 +3,138 @@
 [English](README.md) | [Русский](README.ru.md)
 
 PureDarwin port of [`OpenGamingCollective/asusctl`](https://github.com/OpenGamingCollective/asusctl).
-This fork keeps the existing Linux implementation and adds a non-GUI Darwin
+This fork keeps the Linux implementation intact and adds a non-GUI Darwin
 userspace stack for `asusd` and `asusctl`.
 
-> **Status:** userspace port is implemented and verified in QEMU PureDarwin
+> **Status:** the userspace port is implemented and verified in QEMU PureDarwin
 > with mock fallback. The `AsusWMI.kext` IOKit driver is planned but not yet
-> included; real ACPI/WMI hardware control on a physical ASUS laptop requires
-> that kext.
+> included; real ACPI/WMI control on a physical ASUS laptop requires that kext.
 
 > [!NOTE]
 > This PureDarwin port and its documentation were written with the help of AI
 > (AI-assisted development). All changes still require human review and testing
 > on real hardware.
 
-Port progress checklist: [TODO_PORT.md](TODO_PORT.md).
+**Progress checklist:** [TODO_PORT.md](TODO_PORT.md) · **Port notes:** [docs/PUREDARWIN.md](docs/PUREDARWIN.md)
 
-## What changed from upstream
+## Contents
+
+- [Project status](#project-status)
+- [Quick start](#quick-start)
+- [Changes from upstream](#changes-from-upstream)
+- [Supported controls and CLI](#supported-controls-and-cli)
+- [Architecture](#architecture)
+- [Configuration and IPC](#configuration-and-ipc)
+- [Building](#building)
+- [Running on PureDarwin](#running-on-puredarwin)
+- [Testing](#testing)
+- [Troubleshooting](#troubleshooting)
+- [Upstream and license](#upstream-and-license)
+
+## Project status
+
+| Component | Status | Notes |
+| --- | --- | --- |
+| `asusd` Darwin daemon | Done | Unix-socket IPC, config, signals, mock fallback |
+| `asusctl` Darwin CLI | Done | Same `argh` command surface as Linux |
+| `rog-ipc` | Done | Newline-delimited JSON over Unix socket |
+| `dmi-id` | Done | `sysctlbyname` / `ioreg` instead of `/sys` |
+| `config-traits` | Done | Non-panicking config path fallbacks |
+| `DarwinBackend` | Partial | Optional `AsusWMI` client + mock; profiles currently mock |
+| IOKit HID (`hid_raw`) | Done | `IOHIDDevice`, plus `IOConnectCallMethod(13)` fallback |
+| `AsusWMI.kext` | Planned | `IOService` + `IOUserClient` for ACPI/WMI; not in repo yet |
+| Linux paths | Preserved | Gated with `#[cfg(target_os = "linux")]` |
+| GUI / simulators | Excluded | `rog-control-center`, `simulators`, Linux service helpers |
+
+## Quick start
+
+Build for Darwin from a Linux host (see [Building](#building) for prerequisites):
+
+```sh
+export PATH="$HOME/.cargo/bin:$PATH"
+rustup target add x86_64-apple-darwin --toolchain stable
+RUSTUP_TOOLCHAIN=stable-x86_64-unknown-linux-gnu \
+  cargo build --release --target x86_64-apple-darwin -p asusd -p asusctl
+```
+
+Run in PureDarwin without installing anything:
+
+```sh
+export ASUSD_SOCKET=/tmp/asusd.sock
+export ASUSD_CONFIG_DIR=/tmp/asusd-config
+export RUST_LOG=info
+./asusd &
+./asusctl info
+./asusctl profile set performance
+./asusctl battery limit 80
+```
+
+## Changes from upstream
 
 - **No D-Bus on Darwin.** `rog-ipc` replaces `zbus`/`rog-dbus` with
   newline-delimited JSON over a Unix socket (`/var/run/asusd.sock`, override
   with `ASUSD_SOCKET`).
 - **No GUI or simulators.** `rog-control-center` (GTK/Slint), `simulators`
-  (SDL2), `asusd-user` and `asus-shutdown` are excluded from the workspace.
-- **Linux code preserved.** Linux-only paths remain behind
-  `#[cfg(target_os = "linux")]`; macOS/Darwin code uses
-  `#[cfg(target_os = "macos")]`.
+  (SDL2), `asusd-user` and `asus-shutdown` are excluded from the workspace;
+  `default-members` contains only `asusctl` and `asusd`.
+- **Linux code preserved.** Linux-only code stays behind
+  `#[cfg(target_os = "linux")]`; Darwin code uses `#[cfg(target_os = "macos")]`.
 - **Darwin platform backend.** `rog-platform` provides `PlatformBackend` with
   `LinuxBackend`, `DarwinBackend` and file-backed `MockBackend`.
   `DarwinBackend` talks to the optional `AsusWMI` IOKit service and falls back
   to `/tmp/asusd-mock.json` when the service or ACPI methods are unavailable.
-- **IOKit HID.** `rog-platform::hid_raw` uses `IOHIDDevice` for ASUS
-  VID `0x0b05` and PIDs `0x1866`, `0x19b6`, `0x1854`, `0x1869`, `0x1862`,
-  with an `IOServiceOpen` + `IOConnectCallMethod(13)` fallback. Missing
-  hardware logs a warning and never panics.
+- **IOKit HID.** `rog-platform::hid_raw` uses `IOHIDDevice` for ASUS VID
+  `0x0b05` and PIDs `0x1866`, `0x19b6`, `0x1854`, `0x1869`, `0x1862`, with an
+  `IOServiceOpen` + `IOConnectCallMethod(13)` fallback. Missing hardware logs a
+  warning and never panics.
 - **DMI without sysfs.** `dmi-id` uses `sysctlbyname`/`ioreg` instead of
   `/sys/class/dmi/id/*`. Set `ROG_MOCK_BOARD` for deterministic tests.
 - **launchd service.** `asusd/launchd/org.asuslinux.asusd.plist` is the
   launchd job (socket `/var/run/asusd.sock`, config `/usr/local/etc/asusd`,
   log `/var/log/asusd.log`).
 
-## Supported controls (Darwin)
+## Supported controls and CLI
 
-Whitelisted hardware surface only:
+### Hardware surface
+
+Whitelisted controls on Darwin:
 
 - **Battery charge limit:** WMI DevID `0x00120057`, range `40..=100`.
 - **Platform profiles:** `Quiet`, `Balanced`, `Performance` via DevIDs
-  `0x00120075` / `0x00110019` when the kext supplies them; otherwise mock.
+  `0x00120075` / `0x00110019` when the kext provides them; otherwise mock.
 - **Battery status:** `ioreg` `AppleSmartBattery` with mock fallback.
 - **Aura lighting:** IPC state and IOKit HID write attempts; mock in QEMU.
 - **Brightness:** daemon-side mock state (`0..=100`).
 
 Explicitly not implemented on Darwin: EC port access, fan control/fan curves,
 AniMe Matrix, Slash LED bar, SCSI LEDs, firmware/armoury attributes, GPU MUX
-toggling. Those CLI commands print a clear unsupported message.
+toggling.
+
+### `asusctl` commands on Darwin
+
+| Command | Status | Notes |
+| --- | --- | --- |
+| `asusctl info` | Works | Version, board, backend, profile, battery state |
+| `asusctl profile list/get/set/next` | Works | Mock state persisted in config until kext exists |
+| `asusctl profile ac/battery/tuning` | Works | Stored in config; tuning is best-effort |
+| `asusctl battery info/limit/oneshot` | Works | Limit validated `40..=100`; mock or WMI |
+| `asusctl aura effect/next/prev/power` | Works | IPC/mock state; HID attempted when present |
+| `asusctl brightness` | Works | Daemon-side mock brightness |
+| `asusctl fan-curve`, `anime`, `slash`, `scsi`, `armoury`, `backlight`, `xgmled` | Unsupported | Prints a clear unsupported message and exits cleanly |
 
 ## Architecture
+
+```text
+asusctl (Darwin CLI)
+   |  JSON over /var/run/asusd.sock (rog-ipc)
+   v
+asusd (Darwin daemon)
+   |-- config (RON, /usr/local/etc/asusd)
+   |-- PlatformBackend
+   |     |-- DarwinBackend ---> AsusWMI.kext (planned) / IOKit HID
+   |     `-- MockBackend -----> /tmp/asusd-mock.json (fallback)
+   `-- ioreg AppleSmartBattery (battery status)
+```
 
 | Path | Purpose |
 | --- | --- |
@@ -70,6 +147,28 @@ toggling. Those CLI commands print a clear unsupported message.
 | `config-traits/` | Config paths with non-panicking fallbacks |
 | `asusd/launchd/` | launchd job for `asusd` |
 | `docs/PUREDARWIN.md` | Port notes and test details |
+| `TODO_PORT.md` | Granular port progress checklist |
+
+## Configuration and IPC
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `ASUSD_SOCKET` | `/var/run/asusd.sock` | Unix socket used by `asusd` and `asusctl` |
+| `ASUSD_CONFIG_DIR` | `/usr/local/etc/asusd` | Config directory override |
+| `ASUSD_HID_DRY_RUN` | unset | Log HID reports instead of sending them |
+| `ROG_MOCK_BOARD` | unset | Override DMI board/product name for tests |
+| `RUST_LOG` | `info` | Daemon log filter |
+
+Config is loaded from `/usr/local/etc/asusd`, then
+`/Library/Application Support/asusd`, with a temp fallback; `asusd` saves
+`asusd.ron` back to the selected directory.
+
+IPC messages are one JSON object per line:
+
+```json
+{"id":1,"method":"ping","params":null}
+{"id":1,"ok":true,"result":"6.5.0","error":null}
+```
 
 ## Building
 
@@ -133,9 +232,12 @@ chown root:wheel /Library/LaunchDaemons/org.asuslinux.asusd.plist
 launchctl load -w /Library/LaunchDaemons/org.asuslinux.asusd.plist
 ```
 
-Config is loaded from `/usr/local/etc/asusd`, then
-`/Library/Application Support/asusd`, with a temp fallback. Override with
-`ASUSD_CONFIG_DIR`.
+Check logs and stop the service:
+
+```sh
+tail -f /var/log/asusd.log
+launchctl unload -w /Library/LaunchDaemons/org.asuslinux.asusd.plist
+```
 
 ## Testing
 
@@ -147,10 +249,22 @@ Config is loaded from `/usr/local/etc/asusd`, then
   crates; `cargo test -p rog_ipc` covers IPC framing.
 - Linux `cargo check` needs `libudev` development files on the host.
 
+## Troubleshooting
+
+- **Backend shows `mock`:** expected in QEMU or without `AsusWMI.kext`; missing
+  service logs a warning and mock state is used.
+- **`asusctl` cannot connect:** ensure `asusd` is running with the same
+  `ASUSD_SOCKET` value and the socket is writable.
+- **Config not saved:** check permissions on `ASUSD_CONFIG_DIR`; daemon falls
+  back to a temporary directory if the preferred paths are unavailable.
+- **Aura reports no device:** QEMU has no ASUS HID hardware; use
+  `ASUSD_HID_DRY_RUN=1` to inspect reports without a device.
+- **Linux host check fails on `libudev`:** install `libudev` development
+  packages or cross-check only Darwin targets.
+
 ## Upstream and license
 
 Based on [OpenGamingCollective/asusctl](https://github.com/OpenGamingCollective/asusctl).
-Architecture notes for this port are in [docs/PUREDARWIN.md](docs/PUREDARWIN.md).
 Licensed under the [Mozilla Public License 2.0 (MPL-2.0)](LICENSE).
 
 ASUS and ROG are registered trademarks of ASUSTeK Computer Inc. References are
