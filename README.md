@@ -1,231 +1,148 @@
-# asusctl for ASUS ROG
+# asusctl for PureDarwin (XNU x86_64)
 
-<p align="center">
-  <a href="https://ko-fi.com/neroreflex"><img src="extra/icons/ko-fi-button.svg" width="190" height="32" alt="Support me on Ko-fi" /></a>
-  <a href="https://asus-linux.org/"><img src="extra/icons/rog-logo-button.svg" width="190" height="32" alt="Asus Linux Website" /></a>
-  <a href="https://discord.gg/B8GftRW2Hd"><img src="extra/icons/discord-button.svg" width="190" height="32" alt="Discord" /></a>
-</p>
+PureDarwin port of [`OpenGamingCollective/asusctl`](https://github.com/OpenGamingCollective/asusctl).
+This fork keeps the existing Linux implementation and adds a non-GUI Darwin
+userspace stack for `asusd` and `asusctl`.
 
-> [!WARNING]
-> **Kernel Patch Requirement:** Many features are developed alongside Linux kernel updates. If an expected feature is missing, ensure your system is running the latest stable kernel or a kernel containing the required patches.
+> **Status:** userspace port is implemented and verified in QEMU PureDarwin
+> with mock fallback. The `AsusWMI.kext` IOKit driver is planned but not yet
+> included; real ACPI/WMI hardware control on a physical ASUS laptop requires
+> that kext.
 
-`asusctl` is a system control utility for Linux designed primarily for ASUS laptops, with reduced functionality available for non-ASUS hardware.
+## What changed from upstream
 
-The project consists of three core components:
-- `asusd`: System daemon controlled through D-Bus interfaces.
-- `rog-control-center`: Graphical user interface for `asusd`.
-- `asusctl`: Command-line client for `asusd`.
+- **No D-Bus on Darwin.** `rog-ipc` replaces `zbus`/`rog-dbus` with
+  newline-delimited JSON over a Unix socket (`/var/run/asusd.sock`, override
+  with `ASUSD_SOCKET`).
+- **No GUI or simulators.** `rog-control-center` (GTK/Slint), `simulators`
+  (SDL2), `asusd-user` and `asus-shutdown` are excluded from the workspace.
+- **Linux code preserved.** Linux-only paths remain behind
+  `#[cfg(target_os = "linux")]`; macOS/Darwin code uses
+  `#[cfg(target_os = "macos")]`.
+- **Darwin platform backend.** `rog-platform` provides `PlatformBackend` with
+  `LinuxBackend`, `DarwinBackend` and file-backed `MockBackend`.
+  `DarwinBackend` talks to the optional `AsusWMI` IOKit service and falls back
+  to `/tmp/asusd-mock.json` when the service or ACPI methods are unavailable.
+- **IOKit HID.** `rog-platform::hid_raw` uses `IOHIDDevice` for ASUS
+  VID `0x0b05` and PIDs `0x1866`, `0x19b6`, `0x1854`, `0x1869`, `0x1862`,
+  with an `IOServiceOpen` + `IOConnectCallMethod(13)` fallback. Missing
+  hardware logs a warning and never panics.
+- **DMI without sysfs.** `dmi-id` uses `sysctlbyname`/`ioreg` instead of
+  `/sys/class/dmi/id/*`. Set `ROG_MOCK_BOARD` for deterministic tests.
+- **launchd service.** `asusd/launchd/org.asuslinux.asusd.plist` is the
+  launchd job (socket `/var/run/asusd.sock`, config `/usr/local/etc/asusd`,
+  log `/var/log/asusd.log`).
 
-## Overview and goals
+## Supported controls (Darwin)
 
-The primary goal of `asusctl` is to provide a safe, efficient abstraction layer over hardware features using D-Bus. It manages automated system responses, such as switching performance profiles when connecting or disconnecting AC power.
+Whitelisted hardware surface only:
 
-- **Clean interface:** Exposes hardware controls safely via D-Bus.
-- **Resource efficiency:** Operates with minimal CPU overhead and under 1 MB of RAM during standard daemon execution.
+- **Battery charge limit:** WMI DevID `0x00120057`, range `40..=100`.
+- **Platform profiles:** `Quiet`, `Balanced`, `Performance` via DevIDs
+  `0x00120075` / `0x00110019` when the kext supplies them; otherwise mock.
+- **Battery status:** `ioreg` `AppleSmartBattery` with mock fallback.
+- **Aura lighting:** IPC state and IOKit HID write attempts; mock in QEMU.
+- **Brightness:** daemon-side mock state (`0..=100`).
 
-## Hardware and kernel compatibility
+Explicitly not implemented on Darwin: EC port access, fan control/fan curves,
+AniMe Matrix, Slash LED bar, SCSI LEDs, firmware/armoury attributes, GPU MUX
+toggling. Those CLI commands print a clear unsupported message.
 
-### Supported laptops
+## Architecture
 
-`asusctl` supports most ASUS gaming laptops equipped with a USB keyboard. To verify device compatibility, run `lsusb` in your terminal and check for entries matching:
+| Path | Purpose |
+| --- | --- |
+| `asusd/src/darwin.rs` | Darwin IPC daemon, config, signals, mock state |
+| `asusctl/src/darwin_main.rs` | Darwin CLI mapped onto `rog-ipc` |
+| `rog-ipc/` | JSON Unix-socket client/server (`ASUSD_SOCKET`) |
+| `rog-platform/src/backend.rs` | `PlatformBackend`, `DarwinBackend`, `LinuxBackend`, mock |
+| `rog-platform/src/hid_raw.rs` | Linux hidraw + Darwin IOKit `IOHIDDevice` |
+| `dmi-id/` | Linux sysfs + Darwin sysctl/ioreg |
+| `config-traits/` | Config paths with non-panicking fallbacks |
+| `asusd/launchd/` | launchd job for `asusd` |
+| `docs/PUREDARWIN.md` | Port notes and test details |
 
-```plain
-Bus 001 Device 002: ID 0b05:1866 ASUSTek Computer, Inc. N-KEY Device
-```
+## Building
 
-or
-
-```plain
-Bus 003 Device 002: ID 0b05:19b6 ASUSTek Computer, Inc. [unknown]
-```
-
-Devices displaying these hardware IDs typically function without extra configuration. Features such as AniMe Matrix, LED controls, and Slash displays work regardless of your laptop make. However, if you are using a newer laptop model, adding explicit hardware support may be required. See [Laptop support requests](#laptop-support-requests) for details.
-
-Features such as battery charge thresholds use generic kernel interfaces and work on non-ASUS hardware, but platform and fan controls require ASUS-specific `asus-nb-wmi` or `asus-armoury` drivers.
-
-### Kernel requirements
-
-Due to ongoing development, the minimum suggested kernel version is always **the latest**, as improvements are merged upstream continuously.
-
-Support for Thermal Design Power (TDP) is tied to the new `asus-armoury` driver: available mainline since Linux 6.19: everything older is not supported.
-
-### Display server support (X11)
-
-> [!NOTE]
-> X11 is officially unsupported. Technical assistance is not provided for X11 environments due to developer resource constraints and the unmaintained status of X11 itself.
->
-> Users who require X11 integration may compile the GUI application with X11 support enabled using `cargo build --features "rog-control-center/x11"`. Operation on unmaintained display servers remains the responsibility of the user.
-
-## Implemented features
-
-Feature availability depends on upstream Linux kernel support and specific hardware capabilities.
-
-### Power and performance
-
-- [x] **Battery charge thresholds:** Configure maximum charging limits (requires kernel support)
-- [x] **Custom fan curves:** Adjust fan profiles on supported hardware
-- [x] **GPU MUX toggling:** Switch GPU operational modes (G-Sync / MUX) on 2022 and newer laptops
-- [x] **Power profile management:** Control system performance profiles as detailed in [MANUAL.md](MANUAL.md)
-
-### Lighting and displays
-
-- [x] **Built-in LED controls:** Adjust integrated keyboard lighting modes
-- [x] **Per-key RGB configuration:** Customize individual key backlight settings
-- [x] **Advanced lighting effects:** Apply custom animation modes (currently undergoing revision)
-- [x] **AniMe Matrix displays:** Control panel rendering on equipped G14, M16, and Strix Scar 16/18 models
-
-### System integration
-
-- [x] **System daemon (`asusd`):** Background service handling hardware communications
-- [x] **Graphical interface (`rog-control-center`):** Desktop application with system tray integration and notifications
-- [x] **POST audio controls:** Toggle the BIOS boot sound setting
-
-### Additional hardware configuration notes
-
-Keyboard backlight support relies on hardware mappings defined in [`./rog-aura/data/aura_support.ron`](./rog-aura/data/aura_support.ron), installed to `/usr/share/asusd/aura_support.ron`. Because keyboard controller configurations vary across model generations and firmware revisions, explicit layout definitions prevent misconfigurations. Refer to the [rog-aura README](./rog-aura/README.md) for configuration details.
-
-## Installation and setup
-
-### Package installation
-
-Pre-built binary packages are available in several Linux distribution repositories. Check your package manager before building from source.
-
-| Distribution | Repository Source | Installation Command | Notes |
-| :--- | :--- | :--- | :--- |
-| **Ultramarine / Nobara** | Official Repositories | `sudo dnf install asusctl` | Direct package installation |
-| **Fedora** | [Terra Repository](https://terrapkg.com/) | `sudo dnf install asusctl` | Requires Terra repository enabled |
-| **openSUSE** | [OBS Repository](https://download.opensuse.org/repositories/home:/luke_nukem:/asus/) | Add OBS repository | Maintained on OpenSUSE Build Service |
-| **Arch Linux** | [OGC Arch Repository](https://github.com/OpenGamingCollective/ogc-arch-packaging) | Refer to OGC Arch Guide | Maintained via OGC Arch pacman repository |
-| **Nix / NixOS** | Nixpkgs | `nix-env -iA nixpkgs.asusctl` | Package name: `asusctl` |
-| **Solus** | Official Repositories | `sudo eopkg install asusctl` | Direct package installation |
-
-#### Service management
-
-`asusctl` uses `udev` rules to initialize background services when hardware is detected.
-
-On systems such as Fedora or Ultramarine, enable and start the services manually after installation:
+Requirements: Rust stable toolchain, Cargo, the `x86_64-apple-darwin` target,
+and `rust-lld` (or a compatible Mach-O linker). The checked-in
+`.cargo/config.toml` uses the cross-compile layout with SDK stubs under
+`/tmp/apple-sdk/System/Library/Frameworks`; adjust it for your SDK path.
 
 ```sh
-sudo systemctl enable --now asusd.service
-sudo systemctl enable --now asus-shutdown.service
+export PATH="$HOME/.cargo/bin:$PATH"
+rustup target add x86_64-apple-darwin --toolchain stable
+RUSTUP_TOOLCHAIN=stable-x86_64-unknown-linux-gnu \
+  cargo build --release --target x86_64-apple-darwin -p asusd -p asusctl
 ```
 
-On Debian, service activation may require manual intervention. On Pop!_OS systems, disable the `system76-power` GNOME extension and its associated `systemd` service to prevent power profile conflicts.
+Outputs:
 
-### Building from source
+```text
+target/x86_64-apple-darwin/release/asusd
+target/x86_64-apple-darwin/release/asusctl
+```
 
-Compiling `asusctl` requires the Rust compiler and Cargo toolchain from [rustup.rs](https://rustup.rs/). Use the stable toolchain for build tasks.
-
-#### Arch Linux
+Useful checks:
 
 ```sh
-sudo pacman -S --needed --asdeps git cmake clang pkg-config libzip rust openssl
-make
-sudo make install
+cargo test -p rog_ipc
+cargo check --target x86_64-apple-darwin \
+  -p dmi_id -p rog_aura -p rog_anime -p rog_slash -p rog_profiles \
+  -p rog_platform -p asusd -p asusctl
 ```
 
-#### Fedora
+## Running on PureDarwin
+
+Copy `asusd` and `asusctl` to the guest and start the daemon:
 
 ```sh
-sudo dnf install git make cmake clang-devel libxkbcommon-devel systemd-devel expat-devel pcre2-devel libzstd-devel gtk3-devel rust cargo
-make
-sudo make install
+export ASUSD_SOCKET=/tmp/asusd.sock
+export ASUSD_CONFIG_DIR=/tmp/asusd-config
+export RUST_LOG=info
+./asusd &
+./asusctl info
 ```
 
-#### openSUSE
-
-For KDE Plasma desktop environments without GTK dependencies:
+Common smoke commands:
 
 ```sh
-sudo zypper in -t pattern devel_basis
-sudo zypper in rustup make cmake clang-devel libxkbcommon-devel systemd-devel expat-devel pcre2-devel libzstd-devel
-make
-sudo make install
+./asusctl profile list
+./asusctl profile get
+./asusctl profile set performance
+./asusctl battery info
+./asusctl battery limit 80
+./asusctl aura effect static -c ff0000
 ```
 
-#### Debian (Unsupported)
-
-Debian is officially unsupported, but you can attempt to build with:
+On a real system install to `/usr/local/bin` and load the launchd job:
 
 ```sh
-sudo apt install libclang-dev libudev-dev libfontconfig-dev build-essential cmake libxkbcommon-dev
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-make
-sudo make install
+install -m 755 asusd asusctl /usr/local/bin/
+install -m 644 asusd/launchd/org.asuslinux.asusd.plist /Library/LaunchDaemons/
+chown root:wheel /Library/LaunchDaemons/org.asuslinux.asusd.plist
+launchctl load -w /Library/LaunchDaemons/org.asuslinux.asusd.plist
 ```
 
-#### Ubuntu and Pop!_OS (Unsupported)
+Config is loaded from `/usr/local/etc/asusd`, then
+`/Library/Application Support/asusd`, with a temp fallback. Override with
+`ASUSD_CONFIG_DIR`.
 
-```sh
-sudo apt install make cargo gcc pkg-config openssl libasound2-dev cmake build-essential python3 libfreetype6-dev libexpat1-dev libxcb-composite0-dev libssl-dev libx11-dev libfontconfig1-dev curl libclang-dev libudev-dev checkinstall libseat-dev libinput-dev libxkbcommon-dev libgbm-dev
-make
-sudo make install
-```
+## Testing
 
-### Upgrading
+- Local QEMU PureDarwin harness (`test_qemu.sh`, git-ignored) boots
+  `/tmp/puredarwin-test.img`, serves binaries over HTTP at `10.0.2.2:8080`,
+  runs `asusd` in mock mode and drives `asusctl`; report is written to
+  `/tmp/opencode/qemu_report.txt`.
+- Host-side `cargo check --target x86_64-apple-darwin` covers the Darwin
+  crates; `cargo test -p rog_ipc` covers IPC framing.
+- Linux `cargo check` needs `libudev` development files on the host.
 
-When upgrading an existing installation, reload systemd service definitions and restart `asusd`:
+## Upstream and license
 
-```sh
-sudo systemctl daemon-reload && sudo systemctl restart asusd
-```
+Based on [OpenGamingCollective/asusctl](https://github.com/OpenGamingCollective/asusctl).
+Architecture notes for this port are in [docs/PUREDARWIN.md](docs/PUREDARWIN.md).
+Licensed under the [Mozilla Public License 2.0 (MPL-2.0)](LICENSE).
 
-Alternatively, reboot the system to apply updates.
-
-### Uninstalling
-
-To remove installations built from source, stop and disable the services, run `sudo make uninstall` from the source directory, and reload systemd:
-
-```sh
-sudo systemctl disable --now asusd.service asus-shutdown.service
-sudo make uninstall
-sudo systemctl daemon-reload
-```
-
-Remove any remaining configuration files in `/etc/asusd/`.
-
-For binary installations, remove `asusctl` using your distribution package manager.
-
-## Development and testing
-
-### Contributing
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines and git hooks setup.
-
-### AniMe Matrix simulator
-
-An SDL2-based simulator is included for testing matrix display rendering without physical hardware.
-
-To compile and launch the simulator:
-
-```sh
-cargo build --package rog_simulators
-./target/debug/anime_sim
-```
-
-Restart `asusd` after starting the simulator to attach the service to the simulated display interface. Running the simulator on a laptop with a physical display redirects display output to the simulator window.
-
-### Laptop support requests
-
-To request support for unlisted hardware models, open an issue on the [project issue tracker](https://github.com/OpenGamingCollective/asusctl/issues).
-
-- **PPT Sliders:** For specific issues regarding PPT sliders, refer to [Issue #124](https://github.com/OpenGamingCollective/asusctl/issues/124).
-- **Keyboard Backlight Support:** The procedure involves testing layout changes locally in `/usr/share/asusd/aura_support.ron` (or `./rog-aura/data/aura_support.ron`). Once you verify that your changes work for your laptop model, create a pull request with the updated mapping.
-
-## Legal and governance
-
-### License and trademarks
-
-This project is licensed under the [Mozilla Public License 2.0 (MPL-2.0)](LICENSE).
-
----
-
-ASUS and ROG are registered trademarks of ASUSTeK Computer Inc. in the United States and other jurisdictions.
-
-References to ASUS products, services, or trademarks within this repository do not constitute or imply endorsement, sponsorship, or recommendation by ASUSTeK Computer Inc. Trademarks are used solely for hardware identification purposes.
-
----
-
-## AI Disclaimer
-
-We do not accept code blindly written with just AI or "vibecoding". We encourage use of AI for finding bugs and as a tool used to assist development, but all of these must be verified by a human as AI makes mistakes and gives false bug reports as well. For further details, refer to [our contribution policy](./CONTRIBUTING.md)
+ASUS and ROG are registered trademarks of ASUSTeK Computer Inc. References are
+used only for hardware identification.
