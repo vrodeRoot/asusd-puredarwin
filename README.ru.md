@@ -6,17 +6,18 @@
 Этот форк сохраняет реализацию для Linux и добавляет пользовательский стек
 Darwin без GUI для `asusd` и `asusctl`.
 
-> **Статус:** userspace-порт реализован и проверен в QEMU PureDarwin
-> с mock-fallback. Драйвер `AsusWMI.kext` запланирован, но пока не включён
-> в репозиторий; для реального управления ACPI/WMI на физическом ноутбуке
-> ASUS нужен этот kext.
+> **Статус:** userspace-порт и драйвер `AsusWMI.kext` реализованы и
+> проверены вместе в QEMU PureDarwin с тестовой ACPI SSDT. Динамическая
+> загрузка `pdkext load` в минимальном образе блокируется ядром (`0xdc008004`,
+> нет entitlement), поэтому в QEMU kext встроен в boot kernel collection; на
+> реальном железе нужны проверка и штатная подпись/entitlement.
 
 > [!NOTE]
 > Этот порт на PureDarwin и его документация написаны с помощью ИИ
 > (AI-assisted development). Все изменения требуют ручной проверки и
 > тестирования на реальном железе.
 
-**Чек-лист прогресса:** [TODO_PORT.md](TODO_PORT.md) · **План kext:** [TODO_KEXT.md](TODO_KEXT.md) · **Заметки по порту:** [docs/PUREDARWIN.md](docs/PUREDARWIN.md)
+**Чек-лист прогресса:** [TODO_PORT.md](TODO_PORT.md) · **План kext:** [TODO_KEXT.md](TODO_KEXT.md) · **Заметки по порту:** [docs/PUREDARWIN.md](docs/PUREDARWIN.md) · **Руководство по kext:** [docs/PUREDARWIN_KEXT.md](docs/PUREDARWIN_KEXT.md)
 
 ## Содержание
 
@@ -41,9 +42,9 @@ Darwin без GUI для `asusd` и `asusctl`.
 | `rog-ipc` | Готово | JSON-сообщения через Unix-сокет |
 | `dmi-id` | Готово | `sysctlbyname` / `ioreg` вместо `/sys` |
 | `config-traits` | Готово | Fallback путей конфигурации без паник |
-| `DarwinBackend` | Частично | Опциональный клиент `AsusWMI` + mock; профили пока mock |
+| `DarwinBackend` | Готово | WMI-клиент профилей/заряда/датчиков + mock-fallback |
 | IOKit HID (`hid_raw`) | Готово | `IOHIDDevice` и fallback `IOConnectCallMethod(13)` |
-| `AsusWMI.kext` | Запланирован | `IOService` + `IOUserClient` для ACPI/WMI; пока не в репозитории |
+| `AsusWMI.kext` | Готово (QEMU) | ACPI/uACPI WMI `IOService` + `IOUserClient`; проверен с SSDT в QEMU |
 | Ветки Linux | Сохранены | Под `#[cfg(target_os = "linux")]` |
 | GUI / симуляторы | Исключены | `rog-control-center`, `simulators`, Linux service helpers |
 
@@ -83,8 +84,12 @@ export RUST_LOG=info
   `#[cfg(target_os = "macos")]`.
 - **Платформенный backend Darwin.** В `rog-platform` есть `PlatformBackend`
   с `LinuxBackend`, `DarwinBackend` и файловым `MockBackend`.
-  `DarwinBackend` обращается к опциональному IOKit-сервису `AsusWMI` и
-  переходит на `/tmp/asusd-mock.json`, если сервис или ACPI-методы недоступны.
+  `DarwinBackend` обращается к IOKit-сервису `AsusWMI` и переходит на
+  `/tmp/asusd-mock.json`, если сервис или ACPI-методы недоступны.
+- **Драйвер ядра.** `kext/AsusWMI.kext` реализует whitelisted WMI-транспорт
+  через ACPI (`WMNB`/`IANE`) и скалярные селекторы `IOUserClient` `0..=5`.
+  В PureDarwin используется uACPI API из `PDACPIPlatform.kext`. См.
+  [docs/PUREDARWIN_KEXT.md](docs/PUREDARWIN_KEXT.md).
 - **IOKit HID.** `rog-platform::hid_raw` использует `IOHIDDevice` для ASUS
   VID `0x0b05` и PID `0x1866`, `0x19b6`, `0x1854`, `0x1869`, `0x1862`,
   с fallback через `IOServiceOpen` + `IOConnectCallMethod(13)`. При
@@ -105,6 +110,8 @@ Whitelisted-управление на Darwin:
 - **Лимит зарядки батареи:** WMI DevID `0x00120057`, диапазон `40..=100`.
 - **Профили платформы:** `Quiet`, `Balanced`, `Performance` через DevID
   `0x00120075` / `0x00110019`, когда их предоставляет kext; иначе mock.
+- **Датчики:** read-only температура, обороты вентиляторов и MUX/dGPU/яркость
+  через selector `5`; записи управления вентиляторами нет.
 - **Статус батареи:** `ioreg` `AppleSmartBattery` с mock-fallback.
 - **Подсветка Aura:** состояние через IPC и попытки записи через IOKit HID;
   в QEMU используется mock.
@@ -119,7 +126,7 @@ firmware/armoury-атрибуты, переключение GPU MUX.
 | Команда | Статус | Примечания |
 | --- | --- | --- |
 | `asusctl info` | Работает | Версия, плата, backend, профиль, батарея |
-| `asusctl profile list/get/set/next` | Работает | Mock-состояние хранится в конфиге до появления kext |
+| `asusctl profile list/get/set/next` | Работает | WMI через `AsusWMI.kext`; mock-fallback при отсутствии |
 | `asusctl profile ac/battery/tuning` | Работает | Пишется в конфиг; tuning — best-effort |
 | `asusctl battery info/limit/oneshot` | Работает | Лимит проверяется `40..=100`; mock или WMI |
 | `asusctl aura effect/next/prev/power` | Работает | Состояние IPC/mock; HID при наличии устройства |
@@ -135,7 +142,7 @@ asusctl (Darwin CLI)
 asusd (Darwin daemon)
    |-- config (RON, /usr/local/etc/asusd)
    |-- PlatformBackend
-   |     |-- DarwinBackend ---> AsusWMI.kext (planned) / IOKit HID
+   |     |-- DarwinBackend ---> AsusWMI.kext / IOKit HID
    |     `-- MockBackend -----> /tmp/asusd-mock.json (fallback)
    `-- ioreg AppleSmartBattery (статус батареи)
 ```
@@ -150,7 +157,9 @@ asusd (Darwin daemon)
 | `dmi-id/` | Linux sysfs + Darwin sysctl/ioreg |
 | `config-traits/` | Пути конфигурации с fallback без паник |
 | `asusd/launchd/` | Задача launchd для `asusd` |
+| `kext/` | Исходники `AsusWMI.kext`, `Info.plist`, сборка, тестовая SSDT |
 | `docs/PUREDARWIN.md` | Заметки по порту и тестированию |
+| `docs/PUREDARWIN_KEXT.md` | Сборка, установка и QEMU boot-KC проверка kext |
 | `TODO_PORT.md` | Подробный чек-лист прогресса порта |
 | `TODO_KEXT.md` | План из 60 пунктов для драйвера `AsusWMI.kext` |
 
@@ -248,17 +257,27 @@ launchctl unload -w /Library/LaunchDaemons/org.asuslinux.asusd.plist
 ## Тестирование
 
 - Локальный QEMU-харнесс PureDarwin (`test_qemu.sh`, игнорируется git)
-  загружает `/tmp/puredarwin-test.img`, отдаёт бинарники по HTTP на
-  `10.0.2.2:8080`, запускает `asusd` в mock-режиме и управляет `asusctl`;
-  отчёт пишется в `/tmp/opencode/qemu_report.txt`.
+  загружает образ, отдаёт бинарники по HTTP на `10.0.2.2:8080`, запускает
+  `asusd` (mock-режим без kext) и управляет `asusctl`; отчёт пишется в
+  `/tmp/opencode/qemu_report.txt`.
+- Сборка и тесты kext: `cd kext && make bundle check test` проверяют
+  `MH_KEXT_BUNDLE`, plist и whitelist/диапазоны DevID.
+- QEMU-стенд встраивает `AsusWMI.kext` в boot kernel collection, загружается с
+  `kext/acpi/asuswmi-test.aml` и проверяет `ioreg`, `IOLog`,
+  `asusctl info/profile/battery` и негативные сценарии. См.
+  [docs/PUREDARWIN_KEXT.md](docs/PUREDARWIN_KEXT.md).
 - `cargo check --target x86_64-apple-darwin` на хосте проверяет Darwin-крейты;
   `cargo test -p rog_ipc` проверяет IPC-фрейминг.
 - Для `cargo check` под Linux нужны dev-файлы `libudev` на хосте.
 
 ## Диагностика
 
-- **Backend показывает `mock`:** это ожидаемо в QEMU или без `AsusWMI.kext`;
+- **Backend показывает `mock`:** это ожидаемо без ACPI/SSDT или `AsusWMI.kext`;
   при отсутствии сервиса пишется warning и используется mock-состояние.
+- **`pdkext load` возвращает `0xdc008004`:** у `pdkext` в образе нет
+  entitlement на kext collection; используйте подписанный/entitled загрузчик
+  или встраивание в boot KC, как описано в
+  [docs/PUREDARWIN_KEXT.md](docs/PUREDARWIN_KEXT.md).
 - **`asusctl` не подключается:** проверь, что `asusd` запущен с тем же
   `ASUSD_SOCKET` и что сокет доступен для записи.
 - **Конфиг не сохраняется:** проверь права на `ASUSD_CONFIG_DIR`; при

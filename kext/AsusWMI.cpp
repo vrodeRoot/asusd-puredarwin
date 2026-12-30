@@ -1,0 +1,755 @@
+#include "AsusWMI.h"
+#include "AsusWMIIds.h"
+#include "AsusWMIUserClient.h"
+#include "compat/uacpi.h"
+
+#include <IOKit/IOLib.h>
+#include <kern/thread.h>
+#include <IOKit/IOKitKeys.h>
+#include <libkern/c++/OSData.h>
+#include <libkern/c++/OSNumber.h>
+#include <libkern/c++/OSString.h>
+
+extern "C" kern_return_t thread_terminate(thread_t thread);
+
+#ifndef kIOACPIMessageDeviceNotification
+#define kIOACPIMessageDeviceNotification 0x000000FF
+#endif
+
+OSDefineMetaClassAndStructors(AsusWMI, IOService)
+
+static uint32_t read_le32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+bool AsusWMI::init(OSDictionary *dictionary)
+{
+    if (!IOService::init(dictionary)) {
+        return false;
+    }
+    _provider = nullptr;
+    _expert = nullptr;
+    _acpiNode = nullptr;
+    _userClient = nullptr;
+    _lock = nullptr;
+    _dstsMethodId = ASUS_WMI_METHODID_DSTS;
+    _profileDevId = 0;
+    _profileSupported = false;
+    return true;
+}
+
+void AsusWMI::free()
+{
+    if (_provider) {
+        _provider->release();
+        _provider = nullptr;
+    }
+    if (_expert) {
+        _expert->release();
+        _expert = nullptr;
+    }
+    _acpiNode = nullptr;
+    if (_lock) {
+        IOLockFree(_lock);
+        _lock = nullptr;
+    }
+    _userClient = nullptr;
+    IOService::free();
+}
+
+struct AsusWMIUacpiMatch {
+    uacpi_namespace_node *preferred;
+    uacpi_namespace_node *fallback;
+};
+
+static bool asus_wmi_uid_equals(uacpi_id_string *id, const char *want)
+{
+    if (!id || !id->value) {
+        return false;
+    }
+    const char *a = id->value;
+    const char *b = want;
+    while (*a && *b && *a == *b) {
+        a++;
+        b++;
+    }
+    return *a == 0 && *b == 0;
+}
+
+static uacpi_iteration_decision asus_wmi_uacpi_found(
+    void *user, uacpi_namespace_node *node, uint32_t)
+{
+    AsusWMIUacpiMatch *match = (AsusWMIUacpiMatch *)user;
+    if (!match->fallback) {
+        match->fallback = node;
+    }
+
+    uacpi_id_string *uid = nullptr;
+    if (uacpi_eval_uid(node, &uid) == 0 && uid) {
+        bool wanted = asus_wmi_uid_equals(uid, "ATK") ||
+                      asus_wmi_uid_equals(uid, "ASUSWMI");
+        uacpi_free_id_string(uid);
+        if (wanted) {
+            match->preferred = node;
+            return UACPI_ITERATION_DECISION_BREAK;
+        }
+    }
+    return UACPI_ITERATION_DECISION_CONTINUE;
+}
+
+bool AsusWMI::probeACPIDevice(IOService *provider)
+{
+    IOACPIPlatformDevice *dev = OSDynamicCast(IOACPIPlatformDevice, provider);
+    if (!dev) {
+        return false;
+    }
+
+    bool match = false;
+
+    /* Prefer the ASUS WMI _UID and accept the documented HID fallback. */
+    OSObject *uidObj = nullptr;
+    IOReturn uidRet = dev->evaluateObject("_UID", &uidObj);
+    if (uidRet == kIOReturnSuccess && uidObj) {
+        OSString *uid = OSDynamicCast(OSString, uidObj);
+        if (uid && (uid->isEqualTo("ATK") || uid->isEqualTo("ASUSWMI"))) {
+            match = true;
+        }
+        OSSafeReleaseNULL(uidObj);
+    }
+
+    if (!match) {
+        OSObject *hidObj = nullptr;
+        IOReturn hidRet = dev->evaluateObject("_HID", &hidObj);
+        if (hidRet == kIOReturnSuccess && hidObj) {
+            OSString *hid = OSDynamicCast(OSString, hidObj);
+            if (hid && (hid->isEqualTo("PNP0C14") || hid->isEqualTo("ASUS010"))) {
+                match = true;
+            }
+            OSSafeReleaseNULL(hidObj);
+        }
+    }
+    return match;
+}
+
+bool AsusWMI::probeUACPI()
+{
+    static const char *const hids[] = { "PNP0C14", "ASUS010", nullptr };
+    AsusWMIUacpiMatch match = { nullptr, nullptr };
+
+    if (uacpi_find_devices_at(uacpi_namespace_root(), hids,
+                              asus_wmi_uacpi_found, &match) != 0) {
+        return false;
+    }
+    _acpiNode = match.preferred ? match.preferred : match.fallback;
+    return _acpiNode != nullptr;
+}
+
+IOService *AsusWMI::probe(IOService *provider, SInt32 *score)
+{
+    if (!provider) {
+        return nullptr;
+    }
+    bool match = false;
+    if (provider->metaCast("IOACPIPlatformDevice")) {
+        match = probeACPIDevice(provider);
+    } else if (provider->metaCast("IOACPIPlatformExpert") ||
+               provider->metaCast("PDACPIPlatformExpert")) {
+        /*
+         * PureDarwin's PDACPIPlatform.kext keeps the ACPI namespace in uACPI
+         * and does not publish IOACPIPlatformDevice nodes.  Its probe runs
+         * before the platform expert initializes the namespace, so resolve
+         * the WMI device in start() once the provider has started.
+         */
+        match = probeUACPI();
+        if (!match) {
+            match = true;
+        }
+    }
+
+    if (!match) {
+        return nullptr;
+    }
+    return IOService::probe(provider, score);
+}
+
+IOReturn AsusWMI::callWMNBUACPI(uint32_t method_id, uint32_t dev_id,
+                                uint32_t param, uint32_t *out_result)
+{
+    uint8_t buffer[20];
+    for (unsigned int i = 0; i < sizeof(buffer); i++) {
+        buffer[i] = 0;
+    }
+    buffer[0] = (uint8_t)(dev_id & 0xFF);
+    buffer[1] = (uint8_t)((dev_id >> 8) & 0xFF);
+    buffer[2] = (uint8_t)((dev_id >> 16) & 0xFF);
+    buffer[3] = (uint8_t)((dev_id >> 24) & 0xFF);
+    buffer[4] = (uint8_t)(param & 0xFF);
+    buffer[5] = (uint8_t)((param >> 8) & 0xFF);
+    buffer[6] = (uint8_t)((param >> 16) & 0xFF);
+    buffer[7] = (uint8_t)((param >> 24) & 0xFF);
+
+    uacpi_data_view view;
+    view.const_bytes = buffer;
+    view.length = sizeof(buffer);
+
+    uacpi_object *arg0 = uacpi_object_create_integer(0);
+    uacpi_object *arg1 = uacpi_object_create_integer((uacpi_u64)method_id);
+    uacpi_object *arg2 = uacpi_object_create_buffer(view);
+    if (!arg0 || !arg1 || !arg2) {
+        if (arg0) uacpi_object_unref(arg0);
+        if (arg1) uacpi_object_unref(arg1);
+        if (arg2) uacpi_object_unref(arg2);
+        return kIOReturnNoMemory;
+    }
+
+    uacpi_object *objects[3] = { arg0, arg1, arg2 };
+    uacpi_object_array args = { objects, 3 };
+    uacpi_u64 value = 0;
+    int status = uacpi_eval_integer((uacpi_namespace_node *)_acpiNode,
+                                    "WMNB", &args, &value);
+
+    uacpi_object_unref(arg0);
+    uacpi_object_unref(arg1);
+    uacpi_object_unref(arg2);
+
+    if (status != 0) {
+        return kIOReturnUnsupported;
+    }
+    if ((uint32_t)value == ASUS_WMI_UNSUPPORTED_METHOD) {
+        return kIOReturnUnsupported;
+    }
+    if (out_result) {
+        *out_result = (uint32_t)value;
+    }
+    return kIOReturnSuccess;
+}
+
+IOReturn AsusWMI::callWMNBLocked(uint32_t method_id, uint32_t dev_id,
+                                 uint32_t param, uint32_t *out_result)
+{
+    if (!_provider && !_acpiNode) {
+        return kIOReturnNotReady;
+    }
+    if (!asus_wmi_method_allowed(method_id)) {
+        return kIOReturnBadArgument;
+    }
+    if (method_id == ASUS_WMI_METHODID_INIT) {
+        if (dev_id != 0 || param != 0) {
+            return kIOReturnBadArgument;
+        }
+    } else {
+        if (!asus_wmi_dev_allowed(dev_id)) {
+            return kIOReturnBadArgument;
+        }
+        if (method_id == ASUS_WMI_METHODID_DEVS) {
+            if (!asus_wmi_dev_writable(dev_id) ||
+                !asus_wmi_value_valid_for_dev(dev_id, param)) {
+                return kIOReturnBadArgument;
+            }
+        }
+    }
+
+    if (_acpiNode) {
+        return callWMNBUACPI(method_id, dev_id, param, out_result);
+    }
+
+    OSNumber *arg0 = OSNumber::withNumber((uint64_t)0, 32);
+    OSNumber *arg1 = OSNumber::withNumber((uint64_t)method_id, 32);
+
+    uint8_t buffer[20];
+    for (unsigned int i = 0; i < sizeof(buffer); i++) {
+        buffer[i] = 0;
+    }
+    buffer[0] = (uint8_t)(dev_id & 0xFF);
+    buffer[1] = (uint8_t)((dev_id >> 8) & 0xFF);
+    buffer[2] = (uint8_t)((dev_id >> 16) & 0xFF);
+    buffer[3] = (uint8_t)((dev_id >> 24) & 0xFF);
+    buffer[4] = (uint8_t)(param & 0xFF);
+    buffer[5] = (uint8_t)((param >> 8) & 0xFF);
+    buffer[6] = (uint8_t)((param >> 16) & 0xFF);
+    buffer[7] = (uint8_t)((param >> 24) & 0xFF);
+    OSData *arg2 = OSData::withBytes(buffer, sizeof(buffer));
+
+    if (!arg0 || !arg1 || !arg2) {
+        OSSafeReleaseNULL(arg0);
+        OSSafeReleaseNULL(arg1);
+        OSSafeReleaseNULL(arg2);
+        return kIOReturnNoMemory;
+    }
+
+    OSObject *params[3] = { arg0, arg1, arg2 };
+    OSObject *result = nullptr;
+    IOReturn ret = _provider->evaluateObject("WMNB", &result, params, 3);
+
+    OSSafeReleaseNULL(arg0);
+    OSSafeReleaseNULL(arg1);
+    OSSafeReleaseNULL(arg2);
+
+    if (ret != kIOReturnSuccess) {
+        OSSafeReleaseNULL(result);
+        return ret;
+    }
+    if (!result) {
+        return kIOReturnUnsupported;
+    }
+
+    uint32_t value = 0;
+    bool haveValue = false;
+    OSNumber *num = OSDynamicCast(OSNumber, result);
+    if (num) {
+        value = num->unsigned32BitValue();
+        haveValue = true;
+    } else {
+        OSData *data = OSDynamicCast(OSData, result);
+        if (data && data->getLength() >= 4 && data->getBytesNoCopy()) {
+            value = read_le32((const uint8_t *)data->getBytesNoCopy());
+            haveValue = true;
+        }
+    }
+    OSSafeReleaseNULL(result);
+
+    if (!haveValue || value == ASUS_WMI_UNSUPPORTED_METHOD) {
+        return kIOReturnUnsupported;
+    }
+    if (out_result) {
+        *out_result = value;
+    }
+    return kIOReturnSuccess;
+}
+
+IOReturn AsusWMI::callWMNB(uint32_t method_id, uint32_t dev_id,
+                           uint32_t param, uint32_t *out_result)
+{
+    if (!_lock) {
+        return kIOReturnNotReady;
+    }
+    IOLockLock(_lock);
+    IOReturn ret = callWMNBLocked(method_id, dev_id, param, out_result);
+    IOLockUnlock(_lock);
+    return ret;
+}
+
+IOReturn AsusWMI::detectDstsMethod()
+{
+    static const uint32_t candidates[] = {
+        ASUS_WMI_DEVID_RSOC,
+        ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY,
+        ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY_VIVO,
+        ASUS_WMI_DEVID_THERMAL_CTRL,
+    };
+    static const uint32_t methods[] = {
+        ASUS_WMI_METHODID_DSTS,
+        ASUS_WMI_METHODID_DCTS,
+    };
+
+    for (unsigned int m = 0; m < sizeof(methods) / sizeof(methods[0]); m++) {
+        for (unsigned int d = 0; d < sizeof(candidates) / sizeof(candidates[0]); d++) {
+            uint32_t value = 0;
+            if (callWMNB(methods[m], candidates[d], 0, &value) == kIOReturnSuccess) {
+                _dstsMethodId = methods[m];
+                return kIOReturnSuccess;
+            }
+        }
+    }
+    _dstsMethodId = ASUS_WMI_METHODID_DSTS;
+    return kIOReturnUnsupported;
+}
+
+void AsusWMI::detectProfileDevId()
+{
+    static const uint32_t candidates[] = {
+        ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY,
+        ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY_VIVO,
+    };
+    _profileDevId = 0;
+    _profileSupported = false;
+    for (unsigned int i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
+        uint32_t value = 0;
+        if (callWMNB(_dstsMethodId, candidates[i], 0, &value) == kIOReturnSuccess) {
+            _profileDevId = candidates[i];
+            _profileSupported = true;
+            return;
+        }
+    }
+}
+
+static void asus_wmi_deferred_start(void *param, wait_result_t)
+{
+    AsusWMI *self = (AsusWMI *)param;
+    bool ok = false;
+
+    for (int i = 0; i < 50; i++) {
+        IOSleep(100);
+        if (self->completeStart()) {
+            ok = true;
+            break;
+        }
+    }
+    if (!ok) {
+        IOLog("AsusWMI: deferred start timed out waiting for ACPI\n");
+    }
+    self->release();
+    thread_terminate(current_thread());
+}
+
+bool AsusWMI::completeStart()
+{
+    if (!_provider && !_acpiNode) {
+        if (!probeUACPI()) {
+            return false;
+        }
+    }
+
+    uint32_t result = 0;
+    IOReturn initRet = callWMNB(ASUS_WMI_METHODID_INIT, 0, 0, &result);
+    IOLog("AsusWMI: INIT ret=0x%x result=0x%x\n", initRet, result);
+
+    IOReturn dstsRet = detectDstsMethod();
+    IOLog("AsusWMI: DSTS method=0x%x ret=0x%x\n", _dstsMethodId, dstsRet);
+
+    detectProfileDevId();
+    IOLog("AsusWMI: profile support=%u dev_id=0x%x\n",
+          _profileSupported ? 1u : 0u, _profileDevId);
+
+    registerService();
+    return true;
+}
+
+bool AsusWMI::start(IOService *provider)
+{
+    if (!IOService::start(provider)) {
+        return false;
+    }
+
+    _provider = OSDynamicCast(IOACPIPlatformDevice, provider);
+    if (_provider) {
+        _provider->retain();
+    } else if (provider &&
+               (provider->metaCast("IOACPIPlatformExpert") ||
+                provider->metaCast("PDACPIPlatformExpert"))) {
+        _expert = provider;
+        _expert->retain();
+    } else {
+        IOService::stop(provider);
+        return false;
+    }
+
+    _userClient = nullptr;
+    _lock = IOLockAlloc();
+    if (!_lock) {
+        if (_provider) {
+            _provider->release();
+            _provider = nullptr;
+        }
+        if (_expert) {
+            _expert->release();
+            _expert = nullptr;
+        }
+        IOService::stop(provider);
+        return false;
+    }
+
+    if (!_provider && !_acpiNode) {
+        /*
+         * PureDarwin's PDACPIPlatformExpert registers itself before it loads
+         * ACPI tables and initializes the uACPI namespace.  Wait for the
+         * namespace on a kernel thread instead of failing the match.
+         */
+        retain();
+        thread_t thread = THREAD_NULL;
+        kern_return_t kr = kernel_thread_start(asus_wmi_deferred_start,
+                                               this, &thread);
+        if (kr != KERN_SUCCESS) {
+            release();
+            IOLog("AsusWMI: failed to start deferred probe thread\n");
+            IOService::stop(provider);
+            return false;
+        }
+        thread_deallocate(thread);
+        return true;
+    }
+
+    if (!completeStart()) {
+        IOService::stop(provider);
+        return false;
+    }
+    return true;
+}
+
+void AsusWMI::stop(IOService *provider)
+{
+    IOACPIPlatformDevice *oldProvider = nullptr;
+    IOService *oldExpert = nullptr;
+    if (_lock) {
+        IOLockLock(_lock);
+    }
+    _userClient = nullptr;
+    oldProvider = _provider;
+    _provider = nullptr;
+    oldExpert = _expert;
+    _expert = nullptr;
+    _acpiNode = nullptr;
+    if (_lock) {
+        IOLockUnlock(_lock);
+    }
+    if (oldProvider) {
+        oldProvider->release();
+    }
+    if (oldExpert) {
+        oldExpert->release();
+    }
+    IOService::stop(provider);
+}
+
+void AsusWMI::setUserClient(AsusWMIUserClient *uc)
+{
+    if (_lock) {
+        IOLockLock(_lock);
+    }
+    _userClient = uc;
+    if (_lock) {
+        IOLockUnlock(_lock);
+    }
+}
+
+void AsusWMI::clearUserClient(AsusWMIUserClient *uc)
+{
+    if (_lock) {
+        IOLockLock(_lock);
+    }
+    if (_userClient == uc) {
+        _userClient = nullptr;
+    }
+    if (_lock) {
+        IOLockUnlock(_lock);
+    }
+}
+
+IOReturn AsusWMI::newUserClient(task_t owningTask, void *securityID,
+                                UInt32 type, OSDictionary *properties,
+                                IOUserClient **handler)
+{
+    if (!handler) {
+        return kIOReturnBadArgument;
+    }
+    if (type != 0) {
+        return kIOReturnBadArgument;
+    }
+    IOReturn privRet = IOUserClient::clientHasPrivilege(
+        securityID, kIOClientPrivilegeAdministrator);
+    if (privRet != kIOReturnSuccess) {
+        return kIOReturnNotPrivileged;
+    }
+
+    AsusWMIUserClient *client = new AsusWMIUserClient;
+    if (!client) {
+        return kIOReturnNoMemory;
+    }
+    if (!client->initWithTask(owningTask, securityID, type, properties)) {
+        client->release();
+        return kIOReturnError;
+    }
+    if (!client->attach(this)) {
+        client->release();
+        return kIOReturnError;
+    }
+    if (!client->start(this)) {
+        client->detach(this);
+        client->release();
+        return kIOReturnError;
+    }
+    *handler = client;
+    return kIOReturnSuccess;
+}
+
+IOReturn AsusWMI::message(UInt32 type, IOService *provider, void *argument)
+{
+    if (type == kIOACPIMessageDeviceNotification &&
+        (uintptr_t)argument == 0xFF) {
+        if (_lock) {
+            IOLockLock(_lock);
+        }
+        if ((_provider || _acpiNode) && _userClient) {
+            UInt32 eventCode = 0;
+            bool ok = false;
+            if (_acpiNode) {
+                uacpi_u64 raw = 0;
+                if (uacpi_eval_integer((uacpi_namespace_node *)_acpiNode,
+                                       "IANE", nullptr, &raw) == 0) {
+                    eventCode = (UInt32)raw;
+                    ok = true;
+                }
+            } else if (_provider) {
+                IOReturn ret = _provider->evaluateInteger("IANE", &eventCode);
+                ok = (ret == kIOReturnSuccess);
+            }
+            if (ok) {
+                IOLog("AsusWMI: hotkey event=0x%x\n", (unsigned int)eventCode);
+                _userClient->pushHotkeyEvent((uint32_t)eventCode);
+            }
+        }
+        if (_lock) {
+            IOLockUnlock(_lock);
+        }
+    }
+    return IOService::message(type, provider, argument);
+}
+
+IOReturn AsusWMI::getStatus(uint32_t dev_id, uint32_t *out_status)
+{
+    if (!out_status) {
+        return kIOReturnBadArgument;
+    }
+    if (!asus_wmi_dev_allowed(dev_id)) {
+        return kIOReturnBadArgument;
+    }
+    uint32_t value = 0;
+    IOReturn ret = callWMNB(_dstsMethodId, dev_id, 0, &value);
+    if (ret != kIOReturnSuccess) {
+        return ret;
+    }
+    if (dev_id == ASUS_WMI_DEVID_RSOC && !asus_wmi_charge_limit_valid(value)) {
+        /* Firmware can return 0 or status bits when the feature is absent. */
+        return kIOReturnUnsupported;
+    }
+    if (dev_id == ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY ||
+        dev_id == ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY_VIVO) {
+        if (!asus_wmi_profile_valid(value)) {
+            return kIOReturnUnsupported;
+        }
+    }
+    *out_status = value;
+    return kIOReturnSuccess;
+}
+
+IOReturn AsusWMI::setChargeLimit(uint32_t limit)
+{
+    if (!asus_wmi_charge_limit_valid(limit)) {
+        return kIOReturnBadArgument;
+    }
+    return callWMNB(ASUS_WMI_METHODID_DEVS, ASUS_WMI_DEVID_RSOC, limit, nullptr);
+}
+
+IOReturn AsusWMI::profileGet(uint32_t *out_profile)
+{
+    if (!out_profile) {
+        return kIOReturnBadArgument;
+    }
+    if (!_profileSupported || _profileDevId == 0) {
+        return kIOReturnUnsupported;
+    }
+    return getStatus(_profileDevId, out_profile);
+}
+
+IOReturn AsusWMI::profileSet(uint32_t profile)
+{
+    if (!asus_wmi_profile_valid(profile)) {
+        return kIOReturnBadArgument;
+    }
+    if (!_profileSupported || _profileDevId == 0) {
+        return kIOReturnUnsupported;
+    }
+    return callWMNB(ASUS_WMI_METHODID_DEVS, _profileDevId, profile, nullptr);
+}
+
+IOReturn AsusWMI::readSensorDev(uint32_t dev_id, uint32_t *out_value)
+{
+    return callWMNB(_dstsMethodId, dev_id, 0, out_value);
+}
+
+IOReturn AsusWMI::convertSensor(uint32_t sensor_id, uint32_t raw, uint32_t *out_value)
+{
+    switch (sensor_id) {
+    case ASUS_WMI_SENSOR_CPU_TEMP: {
+        /* THERMAL_CTRL reports tenths of Kelvin. Return millidegrees C. */
+        if (raw < 2731u) {
+            return kIOReturnUnsupported;
+        }
+        uint32_t milliC = (raw - 2731u) * 100u;
+        *out_value = milliC;
+        return kIOReturnSuccess;
+    }
+    case ASUS_WMI_SENSOR_CPU_FAN_RPM:
+    case ASUS_WMI_SENSOR_GPU_FAN_RPM:
+        if (raw > 30000u) {
+            return kIOReturnUnsupported;
+        }
+        *out_value = raw;
+        return kIOReturnSuccess;
+    case ASUS_WMI_SENSOR_GPU_MUX:
+        *out_value = raw & 0x1u;
+        return kIOReturnSuccess;
+    case ASUS_WMI_SENSOR_DGPU:
+    case ASUS_WMI_SENSOR_EGPU_CONNECTED:
+        *out_value = raw & 0x1u;
+        return kIOReturnSuccess;
+    case ASUS_WMI_SENSOR_BACKLIGHT:
+        *out_value = raw & ASUS_WMI_DSTS_BRIGHTNESS_MASK;
+        return kIOReturnSuccess;
+    case ASUS_WMI_SENSOR_BRIGHTNESS:
+        *out_value = raw & ASUS_WMI_DSTS_BRIGHTNESS_MASK;
+        return kIOReturnSuccess;
+    case ASUS_WMI_SENSOR_KBD_BACKLIGHT:
+        *out_value = raw & 0x3u;
+        return kIOReturnSuccess;
+    default:
+        return kIOReturnUnsupported;
+    }
+}
+
+IOReturn AsusWMI::sensorsRead(uint32_t sensor_id, uint32_t *out_value)
+{
+    if (!out_value) {
+        return kIOReturnBadArgument;
+    }
+    uint32_t raw = 0;
+    IOReturn ret = kIOReturnUnsupported;
+
+    switch (sensor_id) {
+    case ASUS_WMI_SENSOR_CPU_TEMP:
+        ret = readSensorDev(ASUS_WMI_DEVID_THERMAL_CTRL, &raw);
+        break;
+    case ASUS_WMI_SENSOR_GPU_TEMP:
+        /* No safe, portable ASUS WMI DevID for GPU temperature. */
+        return kIOReturnUnsupported;
+    case ASUS_WMI_SENSOR_CPU_FAN_RPM:
+        ret = readSensorDev(ASUS_WMI_DEVID_CPU_FAN_CTRL, &raw);
+        break;
+    case ASUS_WMI_SENSOR_GPU_FAN_RPM:
+        ret = readSensorDev(ASUS_WMI_DEVID_GPU_FAN_CTRL, &raw);
+        break;
+    case ASUS_WMI_SENSOR_GPU_MUX:
+        ret = readSensorDev(ASUS_WMI_DEVID_GPU_MUX, &raw);
+        if (ret != kIOReturnSuccess) {
+            ret = readSensorDev(ASUS_WMI_DEVID_GPU_MUX_VIVO, &raw);
+        }
+        break;
+    case ASUS_WMI_SENSOR_DGPU:
+        ret = readSensorDev(ASUS_WMI_DEVID_DGPU, &raw);
+        if (ret != kIOReturnSuccess) {
+            ret = readSensorDev(ASUS_WMI_DEVID_GPU_MODE, &raw);
+        }
+        break;
+    case ASUS_WMI_SENSOR_BACKLIGHT:
+        ret = readSensorDev(ASUS_WMI_DEVID_BACKLIGHT, &raw);
+        break;
+    case ASUS_WMI_SENSOR_BRIGHTNESS:
+        ret = readSensorDev(ASUS_WMI_DEVID_BRIGHTNESS, &raw);
+        break;
+    case ASUS_WMI_SENSOR_KBD_BACKLIGHT:
+        ret = readSensorDev(ASUS_WMI_DEVID_KBD_BACKLIGHT, &raw);
+        break;
+    case ASUS_WMI_SENSOR_EGPU_CONNECTED:
+        ret = readSensorDev(ASUS_WMI_DEVID_EGPU_CONNECTED, &raw);
+        break;
+    default:
+        return kIOReturnUnsupported;
+    }
+
+    if (ret != kIOReturnSuccess) {
+        return ret;
+    }
+    return convertSensor(sensor_id, raw, out_value);
+}

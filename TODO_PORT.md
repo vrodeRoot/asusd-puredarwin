@@ -82,3 +82,10 @@ Legend: `[x]` done and verified, `[ ]` pending.
 - [x] 61. Загрузить PureDarwin в QEMU, снять лог загрузки XNU / `dmesg`.
 - [x] 62. Доставить `asusd`/`asusctl`, запустить `asusctl --help`, `asusctl info`, `asusctl aura ...`.
 - [x] 63. Проверить `launchd` plist и запуск демона, собрать итоговый отчёт.
+
+## Фаза 10: Драйвер `AsusWMI.kext` и сквозная проверка в QEMU
+- [x] 64. Добавить исходники `kext/` (`AsusWMI`, `AsusWMIUserClient`, `Info.plist`, `Makefile`, `kmod_info.c`, `compat/uacpi.h`), собрать `MH_KEXT_BUNDLE x86_64` без подписи и проверить `make bundle check test`.
+- [x] 65. Поддержать PureDarwin без `IOACPIPlatformDevice`: привязка к `PDACPIPlatformExpert`, вызовы `WMNB`/`IANE` через uACPI API `PDACPIPlatform.kext`, отложенный старт после инициализации namespace.
+- [x] 66. Подготовить `kext/acpi/asuswmi-test.asl`/`.aml` и встроить kext в boot kernel collection для QEMU (обход отказа `pdkext load` `0xdc008004`).
+- [x] 67. Проверить в QEMU `ioreg`-сервис `AsusWMI`, `IOLog` `INIT`/`DSTS`, backend `darwin-asuswmi+mock`, смену профиля и лимита заряда, негативные сценарии и mock-fallback без SSDT/kext.
+- [x] 68. Задокументировать сборку, установку и QEMU-проверку в `docs/PUREDARWIN_KEXT.md`, обновить `README.md`, `README.ru.md`, `TODO_KEXT.md` и `docs/kext_contract.md`.

@@ -1,8 +1,9 @@
 # AsusWMI kext contract and build environment
 
-This document records the contract between `rog-platform` and the planned
+This document records the contract between `rog-platform` and
 `AsusWMI.kext`, and the host toolchain used to build the kext without Apple
-code-signing. It is the reference for Phases 1-2 of `TODO_KEXT.md`.
+code-signing. The kext is implemented under `kext/`; PureDarwin integration
+details are in `docs/PUREDARWIN_KEXT.md`.
 
 ## 1. Current Rust <-> kext contract
 
@@ -27,12 +28,18 @@ are no struct arguments today; only scalar `uint64_t` in/out arrays.
 
 | Selector | Rust helper | Scalar input | Scalar output | Current caller |
 | --- | --- | --- | --- | --- |
-| `0` | `get_status(dev_id)` | `[dev_id]` | `[status]` (`u32` truncated from `u64`) | `charge_limit_get`, `dev_id = 0x00120057` |
-| `1` | `set_charge_limit(limit)` | `[limit]` | none (`out_count = 0`) | `charge_limit_set`, `limit` validated `40..=100` in Rust |
+| `0` | `get_status(dev_id)` | `[dev_id]` | `[status]` | charge limit, `dev_id = 0x00120057` |
+| `1` | `set_charge_limit(limit)` | `[limit]` | none (`out_count = 0`) | charge limit set, `40..=100` |
+| `2` | `pop_hotkey_event()` | none | `[code]` | hotkey queue |
+| `3` | `profile_get()` | none | `[profile]` | profile get |
+| `4` | `profile_set(profile)` | `[profile]` | none | profile set, `0..=2` |
+| `5` | `sensor_read(sensor_id)` | `[sensor_id]` | `[value]` | thermal/fan/MUX read-only sensors |
 
-`platform_profile_get/set/choices` currently always call `MockBackend` and do
-not issue WMI calls. `fan_rpms()` returns `(0, 0, 0)`; `supports()` reports only
-`platform_profile` and `charge_control_end_threshold`. `battery_status()` uses
+`DarwinBackend` uses the WMI selectors when the service exists and falls back to
+`MockBackend` on any open or call failure. `platform_profile_choices()` is
+static (`Quiet`, `Balanced`, `Performance`) because the ACPI interface does not
+enumerate choices. `fan_rpms()` reads sensor IDs `2` and `3` (CPU/GPU fan) and
+returns zeros when unavailable. `battery_status()` uses
 `ioreg -r -c AppleSmartBattery -d 1` with mock fallback.
 
 ### Reference kext selectors
@@ -46,10 +53,9 @@ this repo) used:
 | `1` | `SetChargeLimit` | scalar `[limit]` | none |
 | `2` | `PopHotkeyEvent` | none | scalar `[hotkey_code]` |
 
-### Target contract for Phases 5-6
+### Implemented selector contract
 
-Phase 5-6 extends the same scalar-only contract; Rust and C++ must stay in
-sync:
+Rust and C++ use this scalar-only contract:
 
 | Selector | Name | Scalar input | Scalar output | Notes |
 | --- | --- | --- | --- | --- |

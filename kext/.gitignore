@@ -1,0 +1,5 @@
+*.o
+AsusWMI.kext/
+test_ids
+acpi/*.aml
+acpi/*.dsl

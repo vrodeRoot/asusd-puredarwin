@@ -377,19 +377,31 @@ pub mod darwin {
         }
 
         fn call(&self, selector: u32, input: &[u64], out_count: usize) -> Result<Vec<u64>> {
-            let mut out = vec![0u64; out_count.max(1)];
-            let mut out_cnt = out.len() as u32;
+            let mut out = vec![0u64; out_count];
+            let mut out_cnt = out_count as u32;
+            let input_ptr = if input.is_empty() {
+                std::ptr::null::<u64>()
+            } else {
+                input.as_ptr()
+            };
+            // Scalar counts must match the kext dispatch table exactly. Pass
+            // null output pointers for methods with no scalar result.
+            let (out_ptr, out_cnt_ptr) = if out_count == 0 {
+                (std::ptr::null_mut::<u64>(), std::ptr::null_mut::<u32>())
+            } else {
+                (out.as_mut_ptr(), &mut out_cnt as *mut u32)
+            };
             // SAFETY: buffers are valid for the duration of the call.
             let rc = unsafe {
                 ffi::IOConnectCallMethod(
                     self.conn,
                     selector,
-                    input.as_ptr(),
+                    input_ptr,
                     input.len() as u32,
                     std::ptr::null(),
                     0,
-                    out.as_mut_ptr(),
-                    &mut out_cnt,
+                    out_ptr,
+                    out_cnt_ptr,
                     std::ptr::null_mut(),
                     std::ptr::null_mut(),
                 )
@@ -399,7 +411,10 @@ pub mod darwin {
                     "IOConnectCallMethod(selector={selector}) failed: 0x{rc:08x}"
                 )));
             }
-            out.truncate(out_cnt as usize);
+            if out_count == 0 {
+                return Ok(Vec::new());
+            }
+            out.truncate((out_cnt as usize).min(out.len()));
             Ok(out)
         }
 
@@ -411,6 +426,30 @@ pub mod darwin {
         pub fn set_charge_limit(&self, limit: u8) -> Result<()> {
             validate_charge_limit(limit)?;
             self.call(1, &[limit as u64], 0).map(|_| ())
+        }
+
+        pub fn pop_hotkey_event(&self) -> Result<u32> {
+            let out = self.call(2, &[], 1)?;
+            Ok(out.first().copied().unwrap_or(0) as u32)
+        }
+
+        pub fn profile_get(&self) -> Result<u32> {
+            let out = self.call(3, &[], 1)?;
+            Ok(out.first().copied().unwrap_or(0) as u32)
+        }
+
+        pub fn profile_set(&self, profile: u8) -> Result<()> {
+            if profile >= 3 {
+                return Err(PlatformError::Backend(format!(
+                    "profile value {profile} outside allowed range 0..=2"
+                )));
+            }
+            self.call(4, &[profile as u64], 0).map(|_| ())
+        }
+
+        pub fn sensors_read(&self, sensor_id: u32) -> Result<u32> {
+            let out = self.call(5, &[sensor_id as u64], 1)?;
+            Ok(out.first().copied().unwrap_or(0) as u32)
         }
     }
 
@@ -427,6 +466,24 @@ pub mod darwin {
     pub struct DarwinBackend {
         wmi: Option<WmiClient>,
         mock: FileMockBackend,
+    }
+
+    fn profile_from_wmi(value: u32) -> Option<PlatformProfile> {
+        match value {
+            0 => Some(PlatformProfile::Balanced),
+            1 => Some(PlatformProfile::Performance),
+            2 => Some(PlatformProfile::Quiet),
+            _ => None,
+        }
+    }
+
+    fn profile_to_wmi(profile: PlatformProfile) -> Option<u8> {
+        match profile {
+            PlatformProfile::Balanced => Some(0),
+            PlatformProfile::Performance => Some(1),
+            PlatformProfile::Quiet => Some(2),
+            PlatformProfile::LowPower | PlatformProfile::Custom => None,
+        }
     }
 
     impl DarwinBackend {
@@ -455,15 +512,49 @@ pub mod darwin {
         }
 
         fn platform_profile_get(&self) -> Result<PlatformProfile> {
+            if let Some(wmi) = &self.wmi {
+                match wmi.profile_get() {
+                    Ok(raw) => {
+                        if let Some(profile) = profile_from_wmi(raw) {
+                            return Ok(profile);
+                        }
+                        warn!("AsusWMI profile_get returned invalid value {raw}; using mock");
+                    }
+                    Err(e) => warn!("AsusWMI profile_get failed ({e}); using mock"),
+                }
+            }
             self.mock.platform_profile_get()
         }
 
         fn platform_profile_set(&self, profile: PlatformProfile) -> Result<()> {
+            let code = profile_to_wmi(profile).ok_or_else(|| {
+                PlatformError::Backend(format!(
+                    "profile {profile} not supported by AsusWMI"
+                ))
+            })?;
+            if let Some(wmi) = &self.wmi {
+                match wmi.profile_set(code) {
+                    Ok(()) => {
+                        // Keep mock state in sync for reporting.
+                        let _ = self.mock.platform_profile_set(profile);
+                        return Ok(());
+                    }
+                    Err(e) => warn!("AsusWMI profile_set failed ({e}); using mock"),
+                }
+            }
             self.mock.platform_profile_set(profile)
         }
 
         fn platform_profile_choices(&self) -> Vec<PlatformProfile> {
-            self.mock.platform_profile_choices()
+            if self.wmi.is_some() {
+                vec![
+                    PlatformProfile::Quiet,
+                    PlatformProfile::Balanced,
+                    PlatformProfile::Performance,
+                ]
+            } else {
+                self.mock.platform_profile_choices()
+            }
         }
 
         fn charge_limit_get(&self) -> Result<u8> {
@@ -493,6 +584,15 @@ pub mod darwin {
         }
 
         fn fan_rpms(&self) -> (i32, i32, i32) {
+            if let Some(wmi) = &self.wmi {
+                let read = |sensor: u32| -> i32 {
+                    match wmi.sensors_read(sensor) {
+                        Ok(v) if v <= 30_000 => v as i32,
+                        _ => 0,
+                    }
+                };
+                return (read(2), read(3), 0);
+            }
             (0, 0, 0)
         }
 

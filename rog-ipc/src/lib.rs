@@ -151,6 +151,18 @@ impl Server {
             let _ = std::fs::remove_file(path);
         }
         let listener = UnixListener::bind(path)?;
+        // The daemon usually runs as root (or via launchd) while asusctl runs
+        // as the logged-in user, so make the local control socket reachable.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Err(e) = std::fs::set_permissions(
+                path,
+                std::fs::Permissions::from_mode(0o666),
+            ) {
+                log::warn!("Could not set socket permissions: {e}");
+            }
+        }
         Ok(Self { listener, path: path.to_path_buf() })
     }
 

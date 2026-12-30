@@ -45,3 +45,13 @@ RUSTUP_TOOLCHAIN=stable-x86_64-unknown-linux-gnu \
 hosts the binaries over HTTP on `10.0.2.2:8080`, downloads them into the
 guest, starts `asusd` with a test socket/config dir, exercises `asusctl`,
 and writes the serial report to `/tmp/opencode/qemu_report.txt`.
+
+
+## Kext integration
+
+The ACPI/WMI implementation lives in `kext/AsusWMI.kext`. On PureDarwin it
+binds `PDACPIPlatformExpert` and uses the uACPI API exported by
+`PDACPIPlatform.kext`, since `IOACPIPlatformDevice` nodes are not published.
+The QEMU harness embeds the kext in the boot kernel collection because the
+minimal image's `pdkext` lacks the kext-management entitlement. Build,
+install and verification details are in `docs/PUREDARWIN_KEXT.md`.
