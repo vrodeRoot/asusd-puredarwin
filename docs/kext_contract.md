@@ -35,6 +35,7 @@ are no struct arguments today; only scalar `uint64_t` in/out arrays.
 | `4` | `profile_set(profile)` | `[profile]` | none | profile set, `0..=2` |
 | `5` | `sensor_read(sensor_id)` | `[sensor_id]` | `[value]` | thermal/fan/MUX/backlight read-only sensors |
 | `6` | `set_kbd_backlight(level)` | `[level]` | none | keyboard backlight `0..=3` |
+| `7` | `set_dev(dev_id, value)` | `[dev_id, value]` | none | whitelisted writable DevIDs only |
 
 `DarwinBackend` uses the WMI selectors when the service exists and falls back to
 `MockBackend` on any open or call failure. `platform_profile_choices()` is
@@ -43,8 +44,12 @@ enumerate choices. `fan_rpms()` reads sensor IDs `2` and `3` (CPU/GPU fan) and
 returns zeros when unavailable. `cpu_temp()` reads sensor ID `0`
 (millidegrees C). `brightness_get()` reads sensor ID `8` (keyboard
 backlight) and `brightness_set()` uses selector `6` with mock fallback.
-`hotkey_pop()` calls selector `2`. `battery_status()` uses
-`ioreg -r -c AppleSmartBattery -d 1` with mock fallback.
+`hotkey_pop()` calls selector `2` when no notification queue is mapped.
+Firmware attributes `dgpu_disable` (`0x00090020`) and `gpu_mux_mode`
+(`0x00090016`/`0x00090026`) use selector `0`/`7`; `egpu_connected`
+(`0x00090018`) is read-only. `battery_status()`/`ac_online()` use the
+IORegistry API (`AppleSmartBattery`) with `ioreg -r -c AppleSmartBattery -d 1`
+fallback and mock fallback.
 
 ### Reference kext selectors
 
@@ -70,6 +75,17 @@ Rust and C++ use this scalar-only contract:
 | `4` | `ProfileSet` | `[profile]` | none | Reject values outside `0..=2` |
 | `5` | `SensorsRead` | `[sensor_id]` | `[value]` | Read-only, `kIOReturnUnsupported` if absent |
 | `6` | `SetKbdBacklight` | `[level]` | none | Only DevID `0x00050021`, `0..=3` |
+| `7` | `SetDev` | `[dev_id, value]` | none | Whitelisted writable DevIDs; value range checked per DevID |
+
+### Hotkey push queue
+
+The user client owns an `IOSharedDataQueue` (64 x `uint32_t`). Memory type `0`
+returns its `IOMemoryDescriptor` via `clientMemoryForType`; `registerNotificationPort`
+with type `0` arms the queue's mach notification port. `pushHotkeyEvent` writes
+the event to both the legacy ring buffer (selector `2`) and the data queue.
+Rust maps memory type `0` with `IOConnectMapMemory64` and waits on the port
+with `mach_msg(MACH_RCV_MSG | MACH_RCV_TIMEOUT)`; if mapping fails it polls
+selector `2`.
 
 ## 2. ASUS WMI method and DevID table
 
@@ -119,9 +135,9 @@ device is not present; the kext must translate this to `kIOReturnUnsupported`
 | CPU fan RPM/status (read-only) | `ASUS_WMI_DEVID_CPU_FAN_CTRL` | `0x00110013` | `DSTS` | Read-only |
 | GPU fan RPM/status (read-only) | `ASUS_WMI_DEVID_GPU_FAN_CTRL` | `0x00110014` | `DSTS` | Read-only |
 | Thermal control/read-only | `ASUS_WMI_DEVID_THERMAL_CTRL` | `0x00110011` | `DSTS` | Read-only |
-| GPU MUX state (read-only) | `ASUS_WMI_DEVID_GPU_MUX` | `0x00090016` | `DSTS` | Read-only; `0=dGPU`, `1=Optimus` |
-| GPU MUX state (Vivo, read-only) | `ASUS_WMI_DEVID_GPU_MUX_VIVO` | `0x00090026` | `DSTS` | Read-only |
-| dGPU power/state (read-only) | `ASUS_WMI_DEVID_DGPU` | `0x00090020` | `DSTS` | Read-only |
+| GPU MUX state | `ASUS_WMI_DEVID_GPU_MUX` | `0x00090016` | `DSTS`/`DEVS` | Writable, `0=dGPU`, `1=Optimus` |
+| GPU MUX state (Vivo) | `ASUS_WMI_DEVID_GPU_MUX_VIVO` | `0x00090026` | `DSTS`/`DEVS` | Writable fallback, `0..=1` |
+| dGPU disable | `ASUS_WMI_DEVID_DGPU` | `0x00090020` | `DSTS`/`DEVS` | Writable, `0=dGPU enabled`, `1=disabled` |
 | dGPU mode alternative (read-only) | `ASUS_WMI_DEVID_GPU_MODE` | `0x00090120` | `DSTS` | Read-only |
 | dGPU power state (read-only) | `ASUS_WMI_DEVID_DGPU_POWER_STATE` | `0x00120097` | `DSTS` | Read-only |
 | eGPU connected (read-only) | `ASUS_WMI_DEVID_EGPU_CONNECTED` | `0x00090018` | `DSTS` | Read-only |

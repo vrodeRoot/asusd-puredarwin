@@ -138,9 +138,7 @@ fn dispatch(parsed: &CliStart) -> Res<()> {
         CliCommand::Profile(cmd) => handle_profile(&mut client, cmd)?,
         CliCommand::Battery(cmd) => handle_battery(&mut client, cmd)?,
         CliCommand::Info(info) => handle_info(&mut client, info)?,
-        CliCommand::Armoury(_) => {
-            println!("asus-armoury firmware attributes are not supported on Darwin");
-        }
+        CliCommand::Armoury(cmd) => handle_armoury(&mut client, cmd)?,
         CliCommand::FanCurve(_) => {
             println!("Fan-curve control is not supported on Darwin (no EC access)");
         }
@@ -328,8 +326,14 @@ fn handle_battery(client: &mut Client, cmd: &BatteryCommand) -> Res<()> {
             call(client, "charge_limit_set", json!({"limit": l.limit}))?;
             println!("Current battery charge limit: {}%", l.limit);
         }
-        BatterySubCommand::OneShot(_) => {
-            println!("One-shot full charge is not supported on the Darwin backend");
+        BatterySubCommand::OneShot(o) => {
+            if let Some(p) = o.percent {
+                call(client, "charge_limit_set", json!({"limit": p}))?;
+                println!("Current battery charge limit: {}%", p);
+            }
+            let res = call(client, "one_shot_full_charge", json!({}))?;
+            let base = res["base"].as_u64().unwrap_or(100);
+            println!("One-shot full charge enabled: 100% (previous limit {base}% saved)");
         }
         BatterySubCommand::Info(_) => {
             let limit = call(client, "charge_limit_get", json!({}))?;
@@ -364,6 +368,9 @@ fn handle_info(client: &mut Client, info_opt: &InfoCommand) -> Res<()> {
     if let Some(b) = info["brightness"].as_u64() {
         println!("Keyboard brightness: {b}");
     }
+    if let Some(mode) = info["gpu_mode"].as_str() {
+        println!("GPU mode: {mode}");
+    }
     if let Some(mux) = info["gpu_mux"].as_u64() {
         println!("GPU MUX: {mux}");
     }
@@ -379,6 +386,53 @@ fn handle_info(client: &mut Client, info_opt: &InfoCommand) -> Res<()> {
         let properties = call(client, "supported_properties", json!({}))?;
         println!("Supported Core Functions:\n{interfaces:#?}");
         println!("Supported Platform Properties:\n{properties:#?}");
+    }
+    Ok(())
+}
+
+fn handle_armoury(client: &mut Client, cmd: &ArmouryCommand) -> Res<()> {
+    match &cmd.command {
+        ArmourySubCommand::List(_) => {
+            let list = call(client, "armoury_list", json!({}))?;
+            let attrs = list.as_array().cloned().unwrap_or_default();
+            if attrs.is_empty() {
+                println!("No firmware attributes are available on Darwin");
+                return Ok(());
+            }
+            println!("Available firmware attributes:");
+            for attr in attrs {
+                let name = attr["name"].as_str().unwrap_or("?");
+                let value = match attr["value"].as_i64() {
+                    Some(v) => v.to_string(),
+                    None => "unavailable".to_string(),
+                };
+                let ro = if attr["read_only"].as_bool().unwrap_or(false) {
+                    " [read-only]"
+                } else {
+                    ""
+                };
+                let help = attr["help"].as_str().unwrap_or("");
+                println!("  {name} = {value}{ro}  {help}");
+            }
+        }
+        ArmourySubCommand::Get(g) => {
+            let res = call(client, "armoury_get", json!({"name": g.property}))?;
+            println!("{} = {}", g.property, res);
+        }
+        ArmourySubCommand::Set(s) => {
+            call(
+                client,
+                "armoury_set",
+                json!({"name": s.property, "value": s.value}),
+            )?;
+            println!("{} = {}", s.property, s.value);
+            if matches!(
+                s.property.as_str(),
+                "dgpu_disable" | "gpu_mux_mode"
+            ) {
+                println!("GPU mode change requires a reboot to take effect");
+            }
+        }
     }
     Ok(())
 }

@@ -58,6 +58,7 @@ public:
     IOReturn profileGet(uint32_t *out_profile);
     IOReturn profileSet(uint32_t profile);
     IOReturn setKbdBacklight(uint32_t level);
+    IOReturn setDev(uint32_t dev_id, uint32_t value);
     IOReturn sensorsRead(uint32_t sensor_id, uint32_t *out_value);
 
 private:

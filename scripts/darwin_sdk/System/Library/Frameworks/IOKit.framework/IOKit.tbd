@@ -5,5 +5,5 @@ install-name: '/System/Library/Frameworks/IOKit.framework/Versions/A/IOKit'
 current-version: 1.0.0
 exports:
   - targets: [ x86_64-macos ]
-    symbols: [ _IOConnectCallMethod, _IOHIDDeviceClose, _IOHIDDeviceCreate, _IOHIDDeviceOpen, _IOHIDDeviceSetReport, _IOIteratorNext, _IOObjectRelease, _IORegistryEntrySearchCFProperty, _IOServiceClose, _IOServiceGetMatchingService, _IOServiceGetMatchingServices, _IOServiceMatching, _IOServiceOpen ]
+    symbols: [ _IOConnectCallMethod, _IOConnectMapMemory64, _IOConnectSetNotificationPort, _IOConnectUnmapMemory64, _IOObjectRelease, _IOHIDDeviceClose, _IOHIDDeviceCreate, _IOHIDDeviceOpen, _IOHIDDeviceSetReport, _IOIteratorNext, _IOObjectRelease, _IORegistryEntrySearchCFProperty, _IOServiceClose, _IOServiceGetMatchingService, _IOServiceGetMatchingServices, _IOServiceMatching, _IOServiceOpen ]
 ...

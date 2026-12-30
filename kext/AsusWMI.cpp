@@ -663,6 +663,17 @@ IOReturn AsusWMI::setKbdBacklight(uint32_t level)
                     level, nullptr);
 }
 
+IOReturn AsusWMI::setDev(uint32_t dev_id, uint32_t value)
+{
+    if (!asus_wmi_dev_allowed(dev_id) || !asus_wmi_dev_writable(dev_id)) {
+        return kIOReturnBadArgument;
+    }
+    if (!asus_wmi_value_valid_for_dev(dev_id, value)) {
+        return kIOReturnBadArgument;
+    }
+    return callWMNB(ASUS_WMI_METHODID_DEVS, dev_id, value, nullptr);
+}
+
 IOReturn AsusWMI::readSensorDev(uint32_t dev_id, uint32_t *out_value)
 {
     return callWMNB(_dstsMethodId, dev_id, 0, out_value);

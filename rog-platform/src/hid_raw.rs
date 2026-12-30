@@ -260,12 +260,32 @@ mod darwin {
                         let open_rc = IOServiceOpen(service, mach_task_self_, 0, &mut conn);
                         IOObjectRelease(service);
                         if open_rc == 0 && conn != 0 {
-                            IOObjectRelease(iter);
-                            return Ok(Self {
-                                handle: Handle::Service(conn),
-                                prod_id: format!("{actual_pid:04x}"),
-                                path: "IOHIDLibUserClient".into(),
-                            });
+                            // IOHIDLibUserClient::_open (selector 1) must be
+                            // called before setReport, or every report fails
+                            // with kIOReturnNotOpen.
+                            let opts: [u64; 1] = [0];
+                            let open_client_rc = IOConnectCallMethod(
+                                conn,
+                                1,
+                                opts.as_ptr(),
+                                1,
+                                ptr::null(),
+                                0,
+                                ptr::null_mut(),
+                                ptr::null_mut(),
+                                ptr::null_mut(),
+                                ptr::null_mut(),
+                            );
+                            if open_client_rc == 0 {
+                                IOObjectRelease(iter);
+                                return Ok(Self {
+                                    handle: Handle::Service(conn),
+                                    prod_id: format!("{actual_pid:04x}"),
+                                    path: "IOHIDLibUserClient".into(),
+                                });
+                            }
+                            warn!("IOHIDLibUserClient open failed: 0x{open_client_rc:08x}");
+                            IOServiceClose(conn);
                         }
                         warn!("IOServiceOpen fallback failed: 0x{open_rc:08x}");
                     } else {
@@ -329,9 +349,11 @@ mod darwin {
                     }
                 }
                 Handle::Service(conn) => {
+                    // The selector expects exactly 3 scalar inputs and no
+                    // scalar output. PureDarwin's PDUSBHIDDevice::setReport
+                    // passes the buffer to USB SET_REPORT as-is, so it must
+                    // include the report ID (like Linux usbhid does).
                     let scalar_input: [u64; 3] = [2, report_id as u64, 0];
-                    let mut output = [0u64; 1];
-                    let mut output_cnt: u32 = 1;
                     // SAFETY: buffers valid for call duration.
                     let rc = unsafe {
                         IOConnectCallMethod(
@@ -339,10 +361,10 @@ mod darwin {
                             13,
                             scalar_input.as_ptr(),
                             3,
-                            payload.as_ptr(),
-                            payload.len() as u32,
-                            output.as_mut_ptr(),
-                            &mut output_cnt,
+                            message.as_ptr(),
+                            message.len() as u32,
+                            ptr::null_mut(),
+                            ptr::null_mut(),
                             ptr::null_mut(),
                             ptr::null_mut(),
                         )
@@ -402,6 +424,19 @@ mod darwin {
                         CFRelease(dev);
                     }
                     Handle::Service(conn) => {
+                        // kIOHIDLibUserClientClose (selector 2), no inputs.
+                        IOConnectCallMethod(
+                            conn,
+                            2,
+                            ptr::null(),
+                            0,
+                            ptr::null(),
+                            0,
+                            ptr::null_mut(),
+                            ptr::null_mut(),
+                            ptr::null_mut(),
+                            ptr::null_mut(),
+                        );
                         IOServiceClose(conn);
                     }
                 }

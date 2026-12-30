@@ -37,9 +37,12 @@ int main()
     assert(asus_wmi_dev_writable(ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY));
     assert(asus_wmi_dev_writable(ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY_VIVO));
     assert(asus_wmi_dev_writable(ASUS_WMI_DEVID_KBD_BACKLIGHT));
+    assert(asus_wmi_dev_writable(ASUS_WMI_DEVID_GPU_MUX));
+    assert(asus_wmi_dev_writable(ASUS_WMI_DEVID_GPU_MUX_VIVO));
+    assert(asus_wmi_dev_writable(ASUS_WMI_DEVID_DGPU));
     assert(!asus_wmi_dev_writable(ASUS_WMI_DEVID_CPU_FAN_CTRL));
     assert(!asus_wmi_dev_writable(ASUS_WMI_DEVID_GPU_FAN_CTRL));
-    assert(!asus_wmi_dev_writable(ASUS_WMI_DEVID_GPU_MUX));
+    assert(!asus_wmi_dev_writable(ASUS_WMI_DEVID_GPU_MODE));
     assert(!asus_wmi_dev_writable(ASUS_WMI_DEVID_BACKLIGHT));
     assert(!asus_wmi_dev_writable(0x00110024)); /* fan curve */
     assert(!asus_wmi_dev_writable(0x001200A0)); /* PPT */
@@ -68,6 +71,13 @@ int main()
     assert(asus_wmi_value_valid_for_dev(ASUS_WMI_DEVID_KBD_BACKLIGHT, 0));
     assert(asus_wmi_value_valid_for_dev(ASUS_WMI_DEVID_KBD_BACKLIGHT, 3));
     assert(!asus_wmi_value_valid_for_dev(ASUS_WMI_DEVID_KBD_BACKLIGHT, 4));
+    assert(asus_wmi_value_valid_for_dev(ASUS_WMI_DEVID_GPU_MUX, 0));
+    assert(asus_wmi_value_valid_for_dev(ASUS_WMI_DEVID_GPU_MUX, 1));
+    assert(!asus_wmi_value_valid_for_dev(ASUS_WMI_DEVID_GPU_MUX, 2));
+    assert(asus_wmi_value_valid_for_dev(ASUS_WMI_DEVID_GPU_MUX_VIVO, 1));
+    assert(!asus_wmi_value_valid_for_dev(ASUS_WMI_DEVID_GPU_MUX_VIVO, 2));
+    assert(asus_wmi_value_valid_for_dev(ASUS_WMI_DEVID_DGPU, 1));
+    assert(!asus_wmi_value_valid_for_dev(ASUS_WMI_DEVID_DGPU, 2));
 
     std::puts("AsusWMIIds tests passed");
     return 0;

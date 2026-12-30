@@ -3,9 +3,12 @@
 //! The Linux `asus-armoury` sysfs interface does not exist on XNU; the types
 //! are kept so configuration files remain compatible.
 
+use std::sync::Arc;
+
 use log::warn;
 use serde::{Deserialize, Serialize};
 
+use crate::backend::{PlatformBackend, default_backend};
 use crate::error::PlatformError;
 
 #[repr(u8)]
@@ -111,14 +114,40 @@ impl From<FirmwareAttribute> for &str {
     }
 }
 
+/// Darwin attributes backed by whitelisted ASUS WMI DevIDs.
+///
+/// TDP/PPT and charge_mode have no portable Darwin DevID, so they are not
+/// listed here. The two GPU attributes are validated `0..=1` by the backend
+/// and by the kext selector 7.
+const DARWIN_ATTRS: [(&str, &str, bool); 3] = [
+    (
+        "dgpu_disable",
+        "Disable the discrete GPU (1 = integrated only, 0 = dGPU enabled)",
+        false,
+    ),
+    (
+        "gpu_mux_mode",
+        "GPU MUX mode (0 = Ultimate/dGPU, 1 = Optimus/hybrid)",
+        false,
+    ),
+    (
+        "egpu_connected",
+        "Whether an XG Mobile / eGPU is connected (read-only)",
+        true,
+    ),
+];
+
 #[derive(Debug, Default, Clone)]
 pub struct FirmwareAttributes {
     attributes: Vec<Attribute>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Attribute {
     name: String,
+    help: String,
+    read_only: bool,
+    backend: Arc<dyn PlatformBackend>,
 }
 
 impl Attribute {
@@ -126,29 +155,97 @@ impl Attribute {
         &self.name
     }
 
-    pub fn current_value(&self) -> Result<i32, PlatformError> {
-        Err(PlatformError::NotSupported)
+    pub fn help(&self) -> &str {
+        &self.help
     }
 
-    pub fn set_current_value(&self, _v: i32) -> Result<(), PlatformError> {
-        Err(PlatformError::NotSupported)
+    pub fn read_only(&self) -> bool {
+        self.read_only
+    }
+
+    pub fn current_value(&self) -> Result<i32, PlatformError> {
+        match self.backend.firmware_attr_get(&self.name)? {
+            Some(v) => Ok(v),
+            None => Err(PlatformError::AttrNotFound(self.name.clone())),
+        }
+    }
+
+    pub fn set_current_value(&self, v: i32) -> Result<(), PlatformError> {
+        if self.read_only {
+            return Err(PlatformError::Backend(format!(
+                "firmware attribute {} is read-only",
+                self.name
+            )));
+        }
+        self.backend.firmware_attr_set(&self.name, v)
+    }
+}
+
+impl std::fmt::Debug for Attribute {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Attribute")
+            .field("name", &self.name)
+            .field("read_only", &self.read_only)
+            .finish()
+    }
+}
+
+impl Default for Attribute {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            help: String::new(),
+            read_only: true,
+            backend: default_backend(),
+        }
     }
 }
 
 impl FirmwareAttributes {
     pub fn new() -> Self {
-        Self::default()
+        let backend = default_backend();
+        let attributes = DARWIN_ATTRS
+            .iter()
+            .map(|(name, help, read_only)| Attribute {
+                name: (*name).to_string(),
+                help: (*help).to_string(),
+                read_only: *read_only,
+                backend: backend.clone(),
+            })
+            .collect();
+        Self { attributes }
     }
 
     pub fn attributes(&self) -> &Vec<Attribute> {
         &self.attributes
     }
 
-    pub fn get(&self, _attr: FirmwareAttribute) -> Option<&Attribute> {
-        None
+    pub fn get(&self, attr: FirmwareAttribute) -> Option<&Attribute> {
+        let name: &str = attr.into();
+        self.attributes.iter().find(|a| a.name == name)
     }
 
-    pub fn attr_mut(&mut self, _attr: FirmwareAttribute) -> Option<&mut Attribute> {
-        None
+    pub fn attr_mut(&mut self, attr: FirmwareAttribute) -> Option<&mut Attribute> {
+        let name: &str = attr.into();
+        self.attributes.iter_mut().find(|a| a.name == name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn darwin_attributes_are_listed() {
+        let attrs = FirmwareAttributes::new();
+        let names: Vec<&str> = attrs.attributes().iter().map(|a| a.name()).collect();
+        assert!(names.contains(&"dgpu_disable"));
+        assert!(names.contains(&"gpu_mux_mode"));
+        assert!(names.contains(&"egpu_connected"));
+        assert!(attrs.get(FirmwareAttribute::DgpuDisable).is_some());
+        assert!(attrs.get(FirmwareAttribute::PptPl1Spl).is_none());
+        let egpu = attrs.get(FirmwareAttribute::EgpuConnected).unwrap();
+        assert!(egpu.read_only());
+        assert!(egpu.set_current_value(1).is_err());
     }
 }

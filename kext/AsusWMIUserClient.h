@@ -3,6 +3,7 @@
 
 #include <IOKit/IOUserClient.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/IOSharedDataQueue.h>
 
 #include "AsusWMI.h"
 
@@ -15,7 +16,8 @@ enum {
     kAsusWMIMethodProfileSet = 4,
     kAsusWMIMethodSensorsRead = 5,
     kAsusWMIMethodSetKbdBacklight = 6,
-    kAsusWMIMethodCount = 7
+    kAsusWMIMethodSetDev = 7,
+    kAsusWMIMethodCount = 8
 };
 
 class AsusWMIUserClient : public IOUserClient {
@@ -34,6 +36,8 @@ public:
                                     OSObject *target, void *reference) APPLE_KEXT_OVERRIDE;
     virtual IOReturn registerNotificationPort(mach_port_t port, UInt32 type,
                                               io_user_reference_t refCon) APPLE_KEXT_OVERRIDE;
+    virtual IOReturn clientMemoryForType(UInt32 type, IOOptionBits *options,
+                                         IOMemoryDescriptor **memory) APPLE_KEXT_OVERRIDE;
 
     /* Called by AsusWMI when a hotkey notification arrives. */
     void pushHotkeyEvent(uint32_t code);
@@ -52,6 +56,8 @@ public:
                                       IOExternalMethodArguments *arguments);
     static IOReturn methodSetKbdBacklight(OSObject *target, void *reference,
                                           IOExternalMethodArguments *arguments);
+    static IOReturn methodSetDev(OSObject *target, void *reference,
+                                 IOExternalMethodArguments *arguments);
 
 private:
     IOReturn popHotkeyEvent(uint32_t *out_code);
@@ -65,6 +71,7 @@ private:
     uint32_t _dropped;
     IOLock *_lock;
     mach_port_t _notifyPort;
+    IOSharedDataQueue *_dataQueue;
 };
 
 #endif /* ASUSWMIUSERCLIENT_H */

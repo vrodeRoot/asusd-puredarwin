@@ -5,6 +5,7 @@
 //! optional `AsusWMI` IOKit driver or an ASUS HID device is missing (QEMU,
 //! non-ASUS hardware) the backend logs a warning and uses its mock fallback.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -14,7 +15,8 @@ use rog_aura::keyboard::LaptopAuraPower;
 use rog_aura::usb::{AURA_LAPTOP_LED_APPLY, AURA_LAPTOP_LED_SET};
 use rog_aura::{AURA_LAPTOP_LED_MSG_LEN, AuraDeviceType, AuraEffect};
 use rog_ipc::{Request, Server};
-use rog_platform::backend::{default_backend, PlatformBackend};
+use rog_platform::asus_armoury::{FirmwareAttribute, FirmwareAttributes};
+use rog_platform::backend::{PlatformBackend, default_backend};
 use rog_platform::hid_raw::HidRaw;
 use rog_platform::platform::PlatformProfile;
 use serde_json::{json, Value};
@@ -32,6 +34,17 @@ struct DaemonState {
     config: Mutex<Config>,
     aura: Mutex<Option<AuraEffect>>,
     aura_power: Mutex<Option<Value>>,
+    hotkeys: Mutex<VecDeque<u32>>,
+}
+
+fn gpu_mode_name(code: u8) -> &'static str {
+    match code {
+        0 => "Optimus",
+        1 => "Integrated",
+        2 => "eGPU",
+        4 => "Ultimate",
+        _ => "Unknown",
+    }
 }
 
 fn write_aura_packets(packets: &[&[u8]]) -> Result<(), String> {
@@ -65,6 +78,7 @@ impl DaemonState {
             config: Mutex::new(config),
             aura: Mutex::new(aura),
             aura_power: Mutex::new(None),
+            hotkeys: Mutex::new(VecDeque::new()),
         };
 
         // Best-effort restore of the persisted charge limit. Never panic if the
@@ -155,6 +169,7 @@ impl DaemonState {
                     .backend
                     .battery_status()
                     .unwrap_or_else(|_| "Unavailable".into());
+                let gpu_mode = self.backend.gpu_mux_get().ok();
                 Ok(json!({
                     "version": crate::VERSION,
                     "board_name": self.backend.board_name(),
@@ -168,7 +183,8 @@ impl DaemonState {
                     "cpu_temp": self.backend.cpu_temp(),
                     "gpu_temp": self.backend.gpu_temp(),
                     "brightness": self.backend.brightness_get().ok(),
-                    "gpu_mux": self.backend.gpu_mux_get().ok(),
+                    "gpu_mux": gpu_mode,
+                    "gpu_mode": gpu_mode.map(gpu_mode_name),
                 }))
             }
             "supported_properties" => Ok(json!([
@@ -178,7 +194,9 @@ impl DaemonState {
                 "Brightness",
                 "CpuTemp",
                 "GpuMux",
+                "GpuMode",
                 "FanRpms",
+                "Armoury",
             ])),
             "supported_interfaces" => Ok(json!([
                 "xyz.ljones.Platform",
@@ -285,7 +303,60 @@ impl DaemonState {
                     .map_err(|e| e.to_string())?;
                 Ok(json!(level))
             }
-            "hotkey_pop" => Ok(json!(self.backend.hotkey_pop())),
+            "hotkey_pop" => {
+                if let Some(code) = self.hotkeys.lock().unwrap().pop_front() {
+                    return Ok(json!(code));
+                }
+                Ok(json!(self.backend.hotkey_pop()))
+            }
+            "armoury_list" => {
+                let attrs = FirmwareAttributes::new();
+                let list: Vec<Value> = attrs
+                    .attributes()
+                    .iter()
+                    .map(|attr| {
+                        json!({
+                            "name": attr.name(),
+                            "help": attr.help(),
+                            "read_only": attr.read_only(),
+                            "value": attr.current_value().ok(),
+                        })
+                    })
+                    .collect();
+                Ok(json!(list))
+            }
+            "armoury_get" => {
+                let name = req
+                    .params
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing 'name' parameter".to_string())?;
+                let attrs = FirmwareAttributes::new();
+                let attr = attrs
+                    .get(FirmwareAttribute::from(name))
+                    .ok_or_else(|| format!("firmware attribute {name} is not available on Darwin"))?;
+                let value = attr.current_value().map_err(|e| e.to_string())?;
+                Ok(json!(value))
+            }
+            "armoury_set" => {
+                let name = req
+                    .params
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing 'name' parameter".to_string())?;
+                let value = req
+                    .params
+                    .get("value")
+                    .and_then(|v| v.as_i64())
+                    .ok_or_else(|| "missing 'value' parameter".to_string())?;
+                let value = i32::try_from(value).map_err(|_| "value out of range".to_string())?;
+                let attrs = FirmwareAttributes::new();
+                let attr = attrs
+                    .get(FirmwareAttribute::from(name))
+                    .ok_or_else(|| format!("firmware attribute {name} is not available on Darwin"))?;
+                attr.set_current_value(value).map_err(|e| e.to_string())?;
+                Ok(json!({"ok": true, "name": name, "value": value}))
+            }
             "platform_profile_ac_get" => {
                 let p = self.config.lock().unwrap().platform_profile_on_ac;
                 Ok(json!(<&str>::from(p)))
@@ -330,9 +401,22 @@ impl DaemonState {
                 cfg.write();
                 Ok(json!(v))
             }
-            "one_shot_full_charge" => Err(
-                "one-shot full charge is not supported on the Darwin backend".to_string(),
-            ),
+            "one_shot_full_charge" => {
+                // Same model as Linux: remember the configured limit, set 100%,
+                // and restore the base limit later from config.
+                let current = self
+                    .backend
+                    .charge_limit_get()
+                    .map_err(|e| e.to_string())?;
+                self.backend.charge_limit_set(100).map_err(|e| e.to_string())?;
+                let mut cfg = self.config.lock().unwrap();
+                if current != 100 {
+                    cfg.base_charge_control_end_threshold = current;
+                }
+                cfg.charge_control_end_threshold = 100;
+                cfg.write();
+                Ok(json!({"ok": true, "limit": 100, "base": cfg.base_charge_control_end_threshold}))
+            }
             "aura_set_mode" => {
                 let mode = req
                     .params
@@ -368,6 +452,34 @@ pub fn run() {
     }
 
     let state = Arc::new(DaemonState::new());
+
+    // Listen for hotkey events pushed by the kext data queue (or poll selector 2).
+    {
+        let state = state.clone();
+        std::thread::spawn(move || {
+            while !STOP.load(Ordering::SeqCst) {
+                let code = state
+                    .backend
+                    .hotkey_wait(200)
+                    .or_else(|| state.backend.hotkey_pop());
+                if let Some(code) = code {
+                    info!("Hotkey event: 0x{code:02x}");
+                    let mut pending = state.hotkeys.lock().unwrap();
+                    if pending.len() >= 64 {
+                        pending.pop_front();
+                    }
+                    pending.push_back(code);
+                } else {
+                    for _ in 0..2 {
+                        if STOP.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                }
+            }
+        });
+    }
 
     // Poll AC/battery state and apply the configured profile on transitions.
     {

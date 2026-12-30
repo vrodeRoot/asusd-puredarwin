@@ -73,6 +73,24 @@ echo "--- battery limit 20 expect error"
 ./asusctl battery limit 20 2>&1 || true
 echo "--- battery oneshot"
 ./asusctl battery oneshot 2>&1 || true
+echo "--- armoury list"
+./asusctl armoury list
+echo "--- armoury get dgpu_disable"
+./asusctl armoury get dgpu_disable
+echo "--- armoury set dgpu_disable 0"
+./asusctl armoury set dgpu_disable 0
+echo "--- armoury get dgpu_disable after set"
+./asusctl armoury get dgpu_disable
+echo "--- armoury get gpu_mux_mode"
+./asusctl armoury get gpu_mux_mode
+echo "--- armoury set gpu_mux_mode 1"
+./asusctl armoury set gpu_mux_mode 1
+echo "--- armoury get gpu_mux_mode after set"
+./asusctl armoury get gpu_mux_mode
+echo "--- armoury set gpu_mux_mode 2 expect error"
+./asusctl armoury set gpu_mux_mode 2 2>&1 || true
+echo "--- armoury set egpu_connected 1 expect read-only error"
+./asusctl armoury set egpu_connected 1 2>&1 || true
 echo "--- leds get"
 ./asusctl leds get
 echo "--- leds set high"
@@ -198,7 +216,13 @@ for needle in [
     'Current battery charge limit: 80%',
     'outside allowed range 40..=100',
     'not supported by AsusWMI',
-    'One-shot full charge is not supported',
+    'One-shot full charge enabled: 100% (previous limit 80% saved)',
+    'Available firmware attributes:',
+    'dgpu_disable = 0',
+    'gpu_mux_mode = 1',
+    'GPU mode change requires a reboot',
+    'outside allowed range 0..=1',
+    'firmware attribute egpu_connected is read-only',
     'Keyboard led brightness set to 3',
     'Current keyboard led brightness: 3',
     'Aura effect set to Static',

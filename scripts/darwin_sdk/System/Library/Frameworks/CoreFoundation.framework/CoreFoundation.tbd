@@ -5,5 +5,5 @@ install-name: '/System/Library/Frameworks/CoreFoundation.framework/Versions/A/Co
 current-version: 1.0.0
 exports:
   - targets: [ x86_64-macos ]
-    symbols: [ _CFAllocatorGetDefault, _CFNumberGetValue, _CFRelease, _CFStringCreateWithCString ]
+    symbols: [ _CFAllocatorGetDefault, _CFBooleanGetValue, _CFNumberGetValue, _CFRelease, _CFStringCreateWithCString ]
 ...

@@ -21,6 +21,8 @@ static const IOExternalMethodDispatch sMethods[kAsusWMIMethodCount] = {
     { &AsusWMIUserClient::methodSensorsRead, 1, 0, 1, 0 },
     /* 6 SetKbdBacklight: scalar in [level 0..3], no output. */
     { &AsusWMIUserClient::methodSetKbdBacklight, 1, 0, 0, 0 },
+    /* 7 SetDev: scalar in [dev_id, value], no output. */
+    { &AsusWMIUserClient::methodSetDev, 2, 0, 0, 0 },
 };
 
 bool AsusWMIUserClient::initWithTask(task_t owningTask, void *securityToken,
@@ -36,6 +38,7 @@ bool AsusWMIUserClient::initWithTask(task_t owningTask, void *securityToken,
     _dropped = 0;
     _lock = IOLockAlloc();
     _notifyPort = MACH_PORT_NULL;
+    _dataQueue = IOSharedDataQueue::withCapacity(64 * (UInt32)sizeof(uint32_t));
     if (!_lock) {
         return false;
     }
@@ -61,15 +64,34 @@ bool AsusWMIUserClient::start(IOService *provider)
 
 void AsusWMIUserClient::stop(IOService *provider)
 {
+    // Detach from the driver before freeing state so no in-flight hotkey
+    // notification can touch this client after stop() begins.
     if (_driver) {
         _driver->clearUserClient(this);
         _driver = nullptr;
     }
     if (_lock) {
+        IOLockLock(_lock);
+        if (_notifyPort != MACH_PORT_NULL) {
+            IOUserClient::releaseNotificationPort(_notifyPort);
+            _notifyPort = MACH_PORT_NULL;
+        }
+        IOSharedDataQueue *queue = _dataQueue;
+        _dataQueue = nullptr;
+        IOLockUnlock(_lock);
+        if (queue) {
+            queue->release();
+        }
         IOLockFree(_lock);
         _lock = nullptr;
+    } else {
+        if (_dataQueue) {
+            _dataQueue->release();
+            _dataQueue = nullptr;
+        }
+        _notifyPort = MACH_PORT_NULL;
     }
-    _notifyPort = MACH_PORT_NULL;
+    _privileged = false;
     IOUserClient::stop(provider);
 }
 
@@ -80,10 +102,27 @@ void AsusWMIUserClient::free()
         _driver = nullptr;
     }
     if (_lock) {
+        IOLockLock(_lock);
+        if (_notifyPort != MACH_PORT_NULL) {
+            IOUserClient::releaseNotificationPort(_notifyPort);
+            _notifyPort = MACH_PORT_NULL;
+        }
+        IOSharedDataQueue *queue = _dataQueue;
+        _dataQueue = nullptr;
+        IOLockUnlock(_lock);
+        if (queue) {
+            queue->release();
+        }
         IOLockFree(_lock);
         _lock = nullptr;
+    } else {
+        if (_dataQueue) {
+            _dataQueue->release();
+            _dataQueue = nullptr;
+        }
+        _notifyPort = MACH_PORT_NULL;
     }
-    _notifyPort = MACH_PORT_NULL;
+    _privileged = false;
     IOUserClient::free();
 }
 
@@ -93,6 +132,7 @@ IOReturn AsusWMIUserClient::clientClose()
         _driver->clearUserClient(this);
         _driver = nullptr;
     }
+    _privileged = false;
     return kIOReturnSuccess;
 }
 
@@ -122,10 +162,41 @@ IOReturn AsusWMIUserClient::registerNotificationPort(mach_port_t port,
                                                      UInt32 type,
                                                      io_user_reference_t refCon)
 {
-    (void)type;
     (void)refCon;
+    if (!_lock || type != 0) {
+        return kIOReturnUnsupported;
+    }
+    IOLockLock(_lock);
+    if (_notifyPort != MACH_PORT_NULL && _notifyPort != port) {
+        IOUserClient::releaseNotificationPort(_notifyPort);
+    }
     _notifyPort = port;
+    if (_dataQueue) {
+        _dataQueue->setNotificationPort(port);
+    }
+    IOLockUnlock(_lock);
     return kIOReturnSuccess;
+}
+
+IOReturn AsusWMIUserClient::clientMemoryForType(UInt32 type,
+                                                IOOptionBits *options,
+                                                IOMemoryDescriptor **memory)
+{
+    if (!memory || !options) {
+        return kIOReturnBadArgument;
+    }
+    if (type != 0 || !_lock) {
+        return kIOReturnUnsupported;
+    }
+    IOLockLock(_lock);
+    if (!_dataQueue) {
+        IOLockUnlock(_lock);
+        return kIOReturnUnsupported;
+    }
+    *memory = _dataQueue->getMemoryDescriptor();
+    *options = 0;
+    IOLockUnlock(_lock);
+    return *memory ? kIOReturnSuccess : kIOReturnNoMemory;
 }
 
 void AsusWMIUserClient::pushHotkeyEvent(uint32_t code)
@@ -140,6 +211,10 @@ void AsusWMIUserClient::pushHotkeyEvent(uint32_t code)
         _head = next;
     } else {
         _dropped++;
+    }
+    if (_dataQueue) {
+        /* Enqueue wakes the registered notification port. */
+        _dataQueue->enqueue(&code, (UInt32)sizeof(code));
     }
     IOLockUnlock(_lock);
 }
@@ -280,6 +355,27 @@ IOReturn AsusWMIUserClient::methodSetKbdBacklight(OSObject *target, void *refere
         return kIOReturnBadArgument;
     }
     return uc->_driver->setKbdBacklight(level);
+}
+
+IOReturn AsusWMIUserClient::methodSetDev(OSObject *target, void *reference,
+                                         IOExternalMethodArguments *arguments)
+{
+    (void)reference;
+    AsusWMIUserClient *uc = OSDynamicCast(AsusWMIUserClient, target);
+    if (!uc || !uc->_driver) {
+        return kIOReturnNotReady;
+    }
+    if (!arguments || arguments->scalarInputCount != 2 ||
+        arguments->scalarOutputCount != 0 || !arguments->scalarInput) {
+        return kIOReturnBadArgument;
+    }
+    uint32_t devId = (uint32_t)arguments->scalarInput[0];
+    uint32_t value = (uint32_t)arguments->scalarInput[1];
+    if (!asus_wmi_dev_allowed(devId) || !asus_wmi_dev_writable(devId) ||
+        !asus_wmi_value_valid_for_dev(devId, value)) {
+        return kIOReturnBadArgument;
+    }
+    return uc->_driver->setDev(devId, value);
 }
 
 IOReturn AsusWMIUserClient::methodSensorsRead(OSObject *target, void *reference,

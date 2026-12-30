@@ -5,7 +5,9 @@
 и вызывает `IOConnectCallMethod` без struct-буферов. Реализованные селекторы:
 `0 GetStatus` (`[dev_id] -> [status]`), `1 SetChargeLimit` (`[limit]`),
 `2 PopHotkeyEvent` (`-> [code]`), `3 ProfileGet` (`-> [profile]`),
-`4 ProfileSet` (`[profile]`), `5 SensorsRead` (`[sensor_id] -> [value]`).
+`4 ProfileSet` (`[profile]`), `5 SensorsRead` (`[sensor_id] -> [value]`),
+`6 SetKbdBacklight` (`[level]`), `7 SetDev` (`[dev_id, value]`).
+Hotkey events are also pushed through an `IOSharedDataQueue` (memory type `0`).
 `DarwinBackend` использует WMI при наличии kext и переходит на `MockBackend`
 при ошибке или отсутствии сервиса. Контракт и DevID описаны в
 `docs/kext_contract.md`; сборка и QEMU-проверка — в `docs/PUREDARWIN_KEXT.md`.

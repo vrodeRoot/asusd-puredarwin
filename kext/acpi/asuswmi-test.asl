@@ -17,6 +17,8 @@ DefinitionBlock ("", "SSDT", 2, "ASUS", "WMITEST", 1)
             Name (PROF, 0)
             Name (BLVL, 80)
             Name (KBL, 2)
+            Name (MUXM, 0)
+            Name (DGDS, 1)
 
             Method (WMNB, 3, Serialized)
             {
@@ -66,11 +68,11 @@ DefinitionBlock ("", "SSDT", 2, "ASUS", "WMITEST", 1)
                     }
                     If (LEqual (Local0, 0x00090016) || LEqual (Local0, 0x00090026))
                     {
-                        Return (Zero)
+                        Return (MUXM)
                     }
                     If (LEqual (Local0, 0x00090020) || LEqual (Local0, 0x00090120))
                     {
-                        Return (One)
+                        Return (DGDS)
                     }
                     If (LEqual (Local0, 0x00050011) || LEqual (Local0, 0x00050012))
                     {
@@ -113,6 +115,24 @@ DefinitionBlock ("", "SSDT", 2, "ASUS", "WMITEST", 1)
                         If (LLessEqual (Local1, 3))
                         {
                             KBL = Local1
+                            Return (Zero)
+                        }
+                        Return (0xFFFFFFFE)
+                    }
+                    If (LEqual (Local0, 0x00090016) || LEqual (Local0, 0x00090026))
+                    {
+                        If (LLessEqual (Local1, 1))
+                        {
+                            MUXM = Local1
+                            Return (Zero)
+                        }
+                        Return (0xFFFFFFFE)
+                    }
+                    If (LEqual (Local0, 0x00090020))
+                    {
+                        If (LLessEqual (Local1, 1))
+                        {
+                            DGDS = Local1
                             Return (Zero)
                         }
                         Return (0xFFFFFFFE)

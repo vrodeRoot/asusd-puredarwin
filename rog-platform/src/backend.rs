@@ -64,6 +64,21 @@ pub trait PlatformBackend: Send + Sync {
         None
     }
 
+    /// Wait up to `timeout_ms` for a pushed hotkey event.
+    fn hotkey_wait(&self, _timeout_ms: u32) -> Option<u32> {
+        None
+    }
+
+    /// Darwin firmware attribute read (dgpu_disable, gpu_mux_mode, ...).
+    fn firmware_attr_get(&self, _name: &str) -> Result<Option<i32>> {
+        Ok(None)
+    }
+
+    /// Darwin firmware attribute write.
+    fn firmware_attr_set(&self, _name: &str, _value: i32) -> Result<()> {
+        Err(PlatformError::NotSupported)
+    }
+
     /// TDP/PPT settings (firmware-attributes). `None` when unsupported.
     fn tdp_get(&self, _name: &str) -> Result<Option<i32>> {
         Ok(None)
@@ -115,6 +130,16 @@ pub struct MockState {
     pub profile: PlatformProfile,
     #[serde(default = "default_brightness")]
     pub brightness: u8,
+    #[serde(default)]
+    pub gpu_mode: u8,
+    #[serde(default)]
+    pub dgpu_disable: u8,
+    #[serde(default = "default_gpu_mux")]
+    pub gpu_mux_mode: u8,
+}
+
+fn default_gpu_mux() -> u8 {
+    1
 }
 
 fn default_brightness() -> u8 {
@@ -127,7 +152,44 @@ impl Default for MockState {
             charge_limit: 100,
             profile: PlatformProfile::Balanced,
             brightness: default_brightness(),
+            gpu_mode: 0,
+            dgpu_disable: 0,
+            gpu_mux_mode: default_gpu_mux(),
         }
+    }
+}
+
+/// Map the GpuMode-style code to (dgpu_disable, gpu_mux_mode).
+/// `0 = Optimus, 1 = Integrated, 4 = Ultimate`.
+pub fn gpu_mode_to_attrs(mode: u8) -> Result<(u8, u8)> {
+    match mode {
+        0 => Ok((0, 1)),
+        1 => Ok((1, 1)),
+        4 => Ok((0, 0)),
+        other => Err(PlatformError::Backend(format!(
+            "GPU mode {other} not supported; use 0=Optimus, 1=Integrated, 4=Ultimate"
+        ))),
+    }
+}
+
+/// Derive the GpuMode-style code from dgpu_disable and gpu_mux_mode.
+pub fn gpu_mode_from_attrs(dgpu_disable: u8, gpu_mux_mode: u8) -> u8 {
+    if dgpu_disable != 0 {
+        1
+    } else if gpu_mux_mode == 0 {
+        4
+    } else {
+        0
+    }
+}
+
+fn validate_bit(name: &str, value: u8) -> Result<()> {
+    if value <= 1 {
+        Ok(())
+    } else {
+        Err(PlatformError::Backend(format!(
+            "{name} value {value} outside allowed range 0..=1"
+        )))
     }
 }
 
@@ -255,10 +317,51 @@ impl PlatformBackend for FileMockBackend {
         self.save(&state)
     }
 
+    fn gpu_mux_get(&self) -> Result<u8> {
+        let state = self.load();
+        Ok(gpu_mode_from_attrs(state.dgpu_disable, state.gpu_mux_mode))
+    }
+
+    fn gpu_mux_set(&self, mode: u8) -> Result<()> {
+        let (dgpu, mux) = gpu_mode_to_attrs(mode)?;
+        let mut state = self.load();
+        state.dgpu_disable = dgpu;
+        state.gpu_mux_mode = mux;
+        state.gpu_mode = mode;
+        self.save(&state)
+    }
+
+    fn firmware_attr_get(&self, name: &str) -> Result<Option<i32>> {
+        let state = self.load();
+        Ok(match name {
+            "dgpu_disable" => Some(state.dgpu_disable as i32),
+            "gpu_mux_mode" => Some(state.gpu_mux_mode as i32),
+            _ => None,
+        })
+    }
+
+    fn firmware_attr_set(&self, name: &str, value: i32) -> Result<()> {
+        let v = u8::try_from(value)
+            .map_err(|_| PlatformError::Backend(format!("{name} value {value} out of range")))?;
+        validate_bit(name, v)?;
+        let mut state = self.load();
+        match name {
+            "dgpu_disable" => state.dgpu_disable = v,
+            "gpu_mux_mode" => state.gpu_mux_mode = v,
+            _ => return Err(PlatformError::NotSupported),
+        }
+        state.gpu_mode = gpu_mode_from_attrs(state.dgpu_disable, state.gpu_mux_mode);
+        self.save(&state)
+    }
+
     fn supports(&self, feature: &str) -> bool {
         matches!(
             feature,
-            "platform_profile" | "charge_control_end_threshold" | "brightness"
+            "platform_profile"
+                | "charge_control_end_threshold"
+                | "brightness"
+                | "gpu_mux"
+                | "armoury"
         )
     }
 }
@@ -293,10 +396,51 @@ impl PlatformBackend for MemoryMockBackend {
         self.state.lock().unwrap().brightness = level;
         Ok(())
     }
+    fn gpu_mux_get(&self) -> Result<u8> {
+        let state = self.state.lock().unwrap();
+        Ok(gpu_mode_from_attrs(state.dgpu_disable, state.gpu_mux_mode))
+    }
+
+    fn gpu_mux_set(&self, mode: u8) -> Result<()> {
+        let (dgpu, mux) = gpu_mode_to_attrs(mode)?;
+        let mut state = self.state.lock().unwrap();
+        state.dgpu_disable = dgpu;
+        state.gpu_mux_mode = mux;
+        state.gpu_mode = mode;
+        Ok(())
+    }
+
+    fn firmware_attr_get(&self, name: &str) -> Result<Option<i32>> {
+        let state = self.state.lock().unwrap();
+        Ok(match name {
+            "dgpu_disable" => Some(state.dgpu_disable as i32),
+            "gpu_mux_mode" => Some(state.gpu_mux_mode as i32),
+            _ => None,
+        })
+    }
+
+    fn firmware_attr_set(&self, name: &str, value: i32) -> Result<()> {
+        let v = u8::try_from(value)
+            .map_err(|_| PlatformError::Backend(format!("{name} value {value} out of range")))?;
+        validate_bit(name, v)?;
+        let mut state = self.state.lock().unwrap();
+        match name {
+            "dgpu_disable" => state.dgpu_disable = v,
+            "gpu_mux_mode" => state.gpu_mux_mode = v,
+            _ => return Err(PlatformError::NotSupported),
+        }
+        state.gpu_mode = gpu_mode_from_attrs(state.dgpu_disable, state.gpu_mux_mode);
+        Ok(())
+    }
+
     fn supports(&self, feature: &str) -> bool {
         matches!(
             feature,
-            "platform_profile" | "charge_control_end_threshold" | "brightness"
+            "platform_profile"
+                | "charge_control_end_threshold"
+                | "brightness"
+                | "gpu_mux"
+                | "armoury"
         )
     }
 }
@@ -390,6 +534,12 @@ pub mod linux {
 #[cfg(target_os = "macos")]
 pub mod darwin {
     use super::*;
+    use std::sync::Mutex;
+
+    const DEV_GPU_MUX: u32 = 0x0009_0016;
+    const DEV_GPU_MUX_VIVO: u32 = 0x0009_0026;
+    const DEV_DGPU: u32 = 0x0009_0020;
+    const DEV_EGPU_CONNECTED: u32 = 0x0009_0018;
 
     mod ffi {
         use std::ffi::c_void;
@@ -402,6 +552,7 @@ pub mod darwin {
             pub fn IOServiceGetMatchingService(master: u32, matching: *mut c_void) -> u32;
             pub fn IOServiceOpen(service: u32, task: u32, type_: u32, conn: *mut u32) -> i32;
             pub fn IOServiceClose(conn: u32) -> i32;
+            pub fn IOObjectRelease(obj: u32) -> i32;
             pub fn IOConnectCallMethod(
                 connection: u32,
                 selector: u32,
@@ -414,12 +565,73 @@ pub mod darwin {
                 output_struct: *mut u8,
                 output_struct_cnt: *mut u32,
             ) -> i32;
+            pub fn IOConnectMapMemory64(
+                connection: u32,
+                memory_type: u32,
+                into_task: u32,
+                at_address: *mut u64,
+                of_size: *mut u64,
+                options: u32,
+            ) -> i32;
+            pub fn IOConnectUnmapMemory64(
+                connection: u32,
+                memory_type: u32,
+                into_task: u32,
+                address: u64,
+            ) -> i32;
+            pub fn IOConnectSetNotificationPort(
+                connection: u32,
+                type_: u32,
+                port: u32,
+                reference: u32,
+            ) -> i32;
+            pub fn mach_port_allocate(task: u32, right: u32, name: *mut u32) -> i32;
+            pub fn mach_port_deallocate(task: u32, name: u32) -> i32;
+            pub fn mach_msg(
+                msg: *mut c_void,
+                option: u32,
+                send_size: u32,
+                rcv_size: u32,
+                rcv_name: u32,
+                timeout: u32,
+            ) -> i32;
+            pub fn IORegistryEntrySearchCFProperty(
+                entry: u32,
+                plane: *const i8,
+                key: *const c_void,
+                allocator: *const c_void,
+                options: u32,
+            ) -> *const c_void;
+            pub fn CFStringCreateWithCString(
+                alloc: *const c_void,
+                cstr: *const i8,
+                encoding: u32,
+            ) -> *const c_void;
+            pub fn CFNumberGetValue(number: *const c_void, the_type: i32, value: *mut c_void) -> u8;
+            pub fn CFBooleanGetValue(boolean: *const c_void) -> u8;
+            pub fn CFRelease(cf: *const c_void);
         }
+    }
+
+    const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+    const K_CF_NUMBER_SINT32_TYPE: i32 = 3;
+    const K_CF_NUMBER_SINT64_TYPE: i32 = 4;
+    const K_IO_SERVICE_PLANE: &[u8] = b"IOService\0";
+    const K_REGISTRY_OPTIONS: u32 = 3;
+    const MACH_PORT_RIGHT_RECEIVE: u32 = 1;
+    const MACH_RCV_MSG: u32 = 0x0000_0002;
+    const MACH_RCV_TIMEOUT: u32 = 0x0000_0100;
+    const K_IO_MAP_ANYWHERE: u32 = 0x0000_0001;
+
+    struct HotkeyQueue {
+        addr: usize,
+        port: u32,
     }
 
     /// Minimal client for the optional `AsusWMI` IOKit service (kext).
     pub struct WmiClient {
         conn: u32,
+        hotkey: Mutex<Option<HotkeyQueue>>,
     }
 
     impl WmiClient {
@@ -441,8 +653,120 @@ pub mod darwin {
                     warn!("AsusWMI kext service found but IOServiceOpen failed: 0x{rc:08x}");
                     return None;
                 }
-                Some(Self { conn })
+                let client = Self {
+                    conn,
+                    hotkey: Mutex::new(None),
+                };
+                client.setup_hotkey_queue();
+                Some(client)
             }
+        }
+
+        /// Map the kext hotkey data queue and arm its notification port.
+        /// Failure is non-fatal: callers fall back to selector 2 polling.
+        fn setup_hotkey_queue(&self) {
+            // SAFETY: all handles are checked; on failure the port/mapping are
+            // released again.
+            unsafe {
+                let mut port: u32 = 0;
+                if ffi::mach_port_allocate(ffi::mach_task_self_, MACH_PORT_RIGHT_RECEIVE, &mut port)
+                    != 0
+                    || port == 0
+                {
+                    warn!("Hotkey queue: mach_port_allocate failed; using polling");
+                    return;
+                }
+                let mut addr: u64 = 0;
+                let mut size: u64 = 0;
+                let rc = ffi::IOConnectMapMemory64(
+                    self.conn,
+                    0,
+                    ffi::mach_task_self_,
+                    &mut addr,
+                    &mut size,
+                    K_IO_MAP_ANYWHERE,
+                );
+                if rc != 0 || addr == 0 || size < 16 {
+                    warn!("Hotkey queue: IOConnectMapMemory64 failed: 0x{rc:08x}");
+                    ffi::mach_port_deallocate(ffi::mach_task_self_, port);
+                    return;
+                }
+                let rc = ffi::IOConnectSetNotificationPort(self.conn, 0, port, 0);
+                if rc != 0 {
+                    warn!("Hotkey queue: IOConnectSetNotificationPort failed: 0x{rc:08x}");
+                    ffi::IOConnectUnmapMemory64(self.conn, 0, ffi::mach_task_self_, addr);
+                    ffi::mach_port_deallocate(ffi::mach_task_self_, port);
+                    return;
+                }
+                *self.hotkey.lock().unwrap() = Some(HotkeyQueue {
+                    addr: addr as usize,
+                    port,
+                });
+                info!("Hotkey push notifications enabled (queue {size} bytes)");
+            }
+        }
+
+        /// Pop one event from the mapped IODataQueue.
+        fn drain_hotkey_queue(queue: &HotkeyQueue) -> Option<u32> {
+            // SAFETY: `queue.addr` maps the IODataQueueMemory header followed
+            // by the queue ring; offsets are bounds-checked before reads.
+            unsafe {
+                let base = queue.addr as *const u8;
+                let queue_size = std::ptr::read_volatile(base as *const u32) as usize;
+                let head = std::ptr::read_volatile(base.add(4) as *const u32) as usize;
+                let tail = std::ptr::read_volatile(base.add(8) as *const u32) as usize;
+                if head == tail || tail + 8 > queue_size {
+                    return None;
+                }
+                let entry = base.add(12).add(tail);
+                let data_size = std::ptr::read_volatile(entry as *const u32) as usize;
+                if data_size < 4 || tail + 4 + data_size > queue_size {
+                    return None;
+                }
+                let code = std::ptr::read_volatile(entry.add(4) as *const u32);
+                let next = if tail + 4 + data_size >= queue_size {
+                    0
+                } else {
+                    tail + 4 + data_size
+                };
+                std::ptr::write_volatile(base.add(4) as *mut u32, next as u32);
+                Some(code)
+            }
+        }
+
+        pub fn hotkey_pop_notified(&self) -> Option<u32> {
+            let guard = self.hotkey.lock().unwrap();
+            guard.as_ref().and_then(Self::drain_hotkey_queue)
+        }
+
+        /// Block up to `timeout_ms` for a push notification, then pop one event.
+        pub fn hotkey_wait(&self, timeout_ms: u32) -> Option<u32> {
+            let guard = self.hotkey.lock().unwrap();
+            let queue = guard.as_ref()?;
+            if let Some(code) = Self::drain_hotkey_queue(queue) {
+                return Some(code);
+            }
+            let mut msg = [0u8; 64];
+            // SAFETY: receive buffer is large enough for a notification header.
+            let rc = unsafe {
+                ffi::mach_msg(
+                    msg.as_mut_ptr() as *mut std::ffi::c_void,
+                    MACH_RCV_MSG | MACH_RCV_TIMEOUT,
+                    0,
+                    msg.len() as u32,
+                    queue.port,
+                    timeout_ms.max(1),
+                )
+            };
+            if rc == 0 {
+                Self::drain_hotkey_queue(queue)
+            } else {
+                None
+            }
+        }
+
+        pub fn queue_active(&self) -> bool {
+            self.hotkey.lock().unwrap().is_some()
         }
 
         fn call(&self, selector: u32, input: &[u64], out_count: usize) -> Result<Vec<u64>> {
@@ -498,6 +822,9 @@ pub mod darwin {
         }
 
         pub fn pop_hotkey_event(&self) -> Result<u32> {
+            if self.queue_active() {
+                return Ok(self.hotkey_pop_notified().unwrap_or(0));
+            }
             let out = self.call(2, &[], 1)?;
             Ok(out.first().copied().unwrap_or(0) as u32)
         }
@@ -526,12 +853,26 @@ pub mod darwin {
             validate_brightness(level)?;
             self.call(6, &[level as u64], 0).map(|_| ())
         }
+
+        /// Selector 7: write a whitelisted device value (GPU MUX, dGPU disable).
+        pub fn set_dev(&self, dev_id: u32, value: u32) -> Result<()> {
+            self.call(7, &[dev_id as u64, value as u64], 0).map(|_| ())
+        }
     }
 
     impl Drop for WmiClient {
         fn drop(&mut self) {
             // SAFETY: closes a connection previously opened by IOServiceOpen.
             unsafe {
+                if let Some(queue) = self.hotkey.lock().unwrap().take() {
+                    ffi::IOConnectUnmapMemory64(
+                        self.conn,
+                        0,
+                        ffi::mach_task_self_,
+                        queue.addr as u64,
+                    );
+                    ffi::mach_port_deallocate(ffi::mach_task_self_, queue.port);
+                }
                 ffi::IOServiceClose(self.conn);
             }
         }
@@ -570,6 +911,42 @@ pub mod darwin {
                 );
             }
             Self { wmi, mock: FileMockBackend::new() }
+        }
+
+        /// DevID and range for a Darwin firmware attribute exposed as armoury.
+        fn attr_spec(name: &str) -> Option<(u32, Option<u32>, bool)> {
+            // (primary DevID, fallback DevID, read_only)
+            match name {
+                "dgpu_disable" => Some((DEV_DGPU, None, false)),
+                "gpu_mux_mode" => Some((DEV_GPU_MUX, Some(DEV_GPU_MUX_VIVO), false)),
+                "egpu_connected" => Some((DEV_EGPU_CONNECTED, None, true)),
+                _ => None,
+            }
+        }
+
+        fn wmi_read_dev(wmi: &WmiClient, primary: u32, fallback: Option<u32>) -> Result<u32> {
+            match wmi.get_status(primary) {
+                Ok(v) => Ok(v),
+                Err(first) => match fallback {
+                    Some(fb) => wmi.get_status(fb).map_err(|_| first),
+                    None => Err(first),
+                },
+            }
+        }
+
+        fn wmi_write_dev(
+            wmi: &WmiClient,
+            primary: u32,
+            fallback: Option<u32>,
+            value: u32,
+        ) -> Result<()> {
+            match wmi.set_dev(primary, value) {
+                Ok(()) => Ok(()),
+                Err(first) => match fallback {
+                    Some(fb) => wmi.set_dev(fb, value).map_err(|_| first),
+                    None => Err(first),
+                },
+            }
         }
     }
 
@@ -689,9 +1066,77 @@ pub mod darwin {
         }
 
         fn gpu_mux_get(&self) -> Result<u8> {
-            let wmi = self.wmi.as_ref().ok_or(PlatformError::NotSupported)?;
-            let raw = wmi.sensors_read(4).map_err(|e| PlatformError::Backend(e.to_string()))?;
-            Ok((raw & 0x1) as u8)
+            if let Some(wmi) = &self.wmi {
+                let dgpu = Self::wmi_read_dev(wmi, DEV_DGPU, None).ok();
+                let mux = Self::wmi_read_dev(wmi, DEV_GPU_MUX, Some(DEV_GPU_MUX_VIVO)).ok();
+                if let (Some(dgpu), Some(mux)) = (dgpu, mux) {
+                    return Ok(gpu_mode_from_attrs(dgpu as u8, mux as u8));
+                }
+                if let Ok(raw) = wmi.sensors_read(4) {
+                    // gpu_mux_mode: 0 = dGPU (Ultimate), 1 = Optimus.
+                    return Ok(if raw & 1 == 0 { 4 } else { 0 });
+                }
+            }
+            self.mock.gpu_mux_get()
+        }
+
+        fn gpu_mux_set(&self, mode: u8) -> Result<()> {
+            let (dgpu, mux) = gpu_mode_to_attrs(mode)?;
+            if let Some(wmi) = &self.wmi {
+                let dgpu_res = Self::wmi_write_dev(wmi, DEV_DGPU, None, dgpu as u32);
+                let mux_res =
+                    Self::wmi_write_dev(wmi, DEV_GPU_MUX, Some(DEV_GPU_MUX_VIVO), mux as u32);
+                match (dgpu_res, mux_res) {
+                    (Ok(()), Ok(())) => {
+                        let _ = self.mock.gpu_mux_set(mode);
+                        return Ok(());
+                    }
+                    (Err(e), _) | (_, Err(e)) => {
+                        warn!("AsusWMI gpu_mux_set failed ({e}); using mock");
+                    }
+                }
+            }
+            self.mock.gpu_mux_set(mode)
+        }
+
+        fn firmware_attr_get(&self, name: &str) -> Result<Option<i32>> {
+            let Some((primary, fallback, _)) = Self::attr_spec(name) else {
+                return Ok(None);
+            };
+            if let Some(wmi) = &self.wmi
+                && let Ok(v) = Self::wmi_read_dev(wmi, primary, fallback)
+                && (name == "egpu_connected" || v <= 1)
+            {
+                return Ok(Some(v as i32));
+            }
+            self.mock.firmware_attr_get(name)
+        }
+
+        fn firmware_attr_set(&self, name: &str, value: i32) -> Result<()> {
+            let Some((primary, fallback, read_only)) = Self::attr_spec(name) else {
+                return Err(PlatformError::Backend(format!(
+                    "firmware attribute {name} is not available on Darwin"
+                )));
+            };
+            if read_only {
+                return Err(PlatformError::Backend(format!(
+                    "firmware attribute {name} is read-only"
+                )));
+            }
+            let v = u8::try_from(value).map_err(|_| {
+                PlatformError::Backend(format!("{name} value {value} outside allowed range 0..=1"))
+            })?;
+            validate_bit(name, v)?;
+            if let Some(wmi) = &self.wmi {
+                match Self::wmi_write_dev(wmi, primary, fallback, v as u32) {
+                    Ok(()) => {
+                        let _ = self.mock.firmware_attr_set(name, value);
+                        return Ok(());
+                    }
+                    Err(e) => warn!("AsusWMI firmware_attr_set({name}) failed ({e}); using mock"),
+                }
+            }
+            self.mock.firmware_attr_set(name, value)
         }
 
         fn brightness_get(&self) -> Result<u8> {
@@ -729,6 +1174,11 @@ pub mod darwin {
                 .filter(|code| *code != 0)
         }
 
+        fn hotkey_wait(&self, timeout_ms: u32) -> Option<u32> {
+            let wmi = self.wmi.as_ref()?;
+            wmi.hotkey_wait(timeout_ms).filter(|code| *code != 0)
+        }
+
         fn battery_present(&self) -> bool {
             battery_info().map(|(present, _)| present).unwrap_or(false)
         }
@@ -747,14 +1197,141 @@ pub mod darwin {
                 | "brightness"
                 | "gpu_mux"
                 | "cpu_temp"
-                | "fan_rpms" => true,
+                | "fan_rpms"
+                | "armoury" => true,
                 _ => false,
             }
         }
     }
 
-    /// Read AC adapter state from the AppleSmartBattery/ACAdapter nodes.
+    #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+    struct BatteryProps {
+        installed: bool,
+        current: u64,
+        max: u64,
+        charging: bool,
+        external: bool,
+    }
+
+    unsafe fn cf_prop(service: u32, key: &[u8]) -> *const std::ffi::c_void {
+        // SAFETY: key is NUL-terminated; returned property is retained.
+        unsafe {
+            let cf_key = ffi::CFStringCreateWithCString(
+                std::ptr::null(),
+                key.as_ptr() as *const i8,
+                K_CF_STRING_ENCODING_UTF8,
+            );
+            if cf_key.is_null() {
+                return std::ptr::null();
+            }
+            let prop = ffi::IORegistryEntrySearchCFProperty(
+                service,
+                K_IO_SERVICE_PLANE.as_ptr() as *const i8,
+                cf_key,
+                std::ptr::null(),
+                K_REGISTRY_OPTIONS,
+            );
+            ffi::CFRelease(cf_key);
+            prop
+        }
+    }
+
+    unsafe fn read_prop_bool(service: u32, key: &[u8]) -> Option<bool> {
+        // SAFETY: property is checked before reading and released.
+        unsafe {
+            let prop = cf_prop(service, key);
+            if prop.is_null() {
+                return None;
+            }
+            let value = ffi::CFBooleanGetValue(prop) != 0;
+            ffi::CFRelease(prop);
+            Some(value)
+        }
+    }
+
+    unsafe fn read_prop_u64(service: u32, key: &[u8], number_type: i32) -> Option<u64> {
+        // SAFETY: property is checked before reading and released.
+        unsafe {
+            let prop = cf_prop(service, key);
+            if prop.is_null() {
+                return None;
+            }
+            let mut value: i64 = 0;
+            let ok = ffi::CFNumberGetValue(
+                prop,
+                number_type,
+                &mut value as *mut i64 as *mut std::ffi::c_void,
+            );
+            ffi::CFRelease(prop);
+            if ok != 0 && value >= 0 {
+                Some(value as u64)
+            } else {
+                None
+            }
+        }
+    }
+
+    /// Read battery properties directly through the IORegistry API.
+    /// Returns `None` when no AppleSmartBattery service exists (no battery).
+    fn smart_battery_props() -> Option<BatteryProps> {
+        // SAFETY: every CF/IOKit object is checked and released.
+        unsafe {
+            let matching =
+                ffi::IOServiceMatching(b"AppleSmartBattery\0".as_ptr() as *const i8);
+            if matching.is_null() {
+                return None;
+            }
+            let service = ffi::IOServiceGetMatchingService(0, matching);
+            if service == 0 {
+                return None;
+            }
+            let installed = read_prop_bool(service, b"BatteryInstalled\0").unwrap_or(false);
+            let props = if !installed {
+                BatteryProps::default()
+            } else {
+                BatteryProps {
+                    installed: true,
+                    current: read_prop_u64(
+                        service,
+                        b"CurrentCapacity\0",
+                        K_CF_NUMBER_SINT64_TYPE,
+                    )
+                    .or_else(|| {
+                        read_prop_u64(service, b"CurrentCapacity\0", K_CF_NUMBER_SINT32_TYPE)
+                    })
+                    .unwrap_or(0),
+                    max: read_prop_u64(service, b"MaxCapacity\0", K_CF_NUMBER_SINT64_TYPE)
+                        .or_else(|| {
+                            read_prop_u64(service, b"MaxCapacity\0", K_CF_NUMBER_SINT32_TYPE)
+                        })
+                        .unwrap_or(100)
+                        .max(1),
+                    charging: read_prop_bool(service, b"IsCharging\0").unwrap_or(false),
+                    external: read_prop_bool(service, b"ExternalConnected\0").unwrap_or(false),
+                }
+            };
+            ffi::IOObjectRelease(service);
+            Some(props)
+        }
+    }
+
+    fn battery_status_from(props: &BatteryProps) -> String {
+        if !props.installed {
+            return "Emulated".to_string();
+        }
+        let pct = (props.current.saturating_mul(100) / props.max.max(1)).min(100);
+        if props.charging {
+            format!("Charging ({pct}%)")
+        } else {
+            format!("Discharging ({pct}%)")
+        }
+    }
+
+    /// Read AC adapter state from the IORegistry, falling back to `ioreg`.
     fn ac_online() -> Option<bool> {
+        if let Some(props) = smart_battery_props() {
+            return Some(props.external);
+        }
         let out = std::process::Command::new("ioreg")
             .args(["-r", "-c", "AppleSmartBattery", "-d", "1"])
             .output()
@@ -776,10 +1353,12 @@ pub mod darwin {
         None
     }
 
-    /// Read battery state from the IORegistry `AppleSmartBattery` node via
-    /// `ioreg`. Returns `None` when the tool is unavailable or reports no
-    /// battery (for example in QEMU).
+    /// Read battery state via the IORegistry API, falling back to `ioreg`.
+    /// Returns `None` when both report no battery (for example in QEMU).
     fn battery_info() -> Option<(bool, String)> {
+        if let Some(props) = smart_battery_props() {
+            return Some((props.installed, battery_status_from(&props)));
+        }
         let output = std::process::Command::new("ioreg")
             .args(["-r", "-c", "AppleSmartBattery", "-d", "1"])
             .output()
@@ -861,6 +1440,39 @@ mod tests {
         assert!(validate_brightness(0).is_ok());
         assert!(validate_brightness(3).is_ok());
         assert!(validate_brightness(4).is_err());
+    }
+
+    #[test]
+    fn gpu_mode_attributes_map_both_ways() {
+        assert_eq!(gpu_mode_to_attrs(0).unwrap(), (0, 1)); // Optimus
+        assert_eq!(gpu_mode_to_attrs(1).unwrap(), (1, 1)); // Integrated
+        assert_eq!(gpu_mode_to_attrs(4).unwrap(), (0, 0)); // Ultimate
+        assert!(gpu_mode_to_attrs(2).is_err());
+        assert_eq!(gpu_mode_from_attrs(1, 1), 1);
+        assert_eq!(gpu_mode_from_attrs(0, 1), 0);
+        assert_eq!(gpu_mode_from_attrs(0, 0), 4);
+    }
+
+    #[test]
+    fn mock_backend_gpu_mux_and_attrs_roundtrip() {
+        let path = std::env::temp_dir().join(format!(
+            "asusd-mock-gpu-test-{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let backend = FileMockBackend { path: path.clone() };
+        assert_eq!(backend.firmware_attr_get("gpu_mux_mode").unwrap(), Some(1));
+        assert_eq!(backend.firmware_attr_get("dgpu_disable").unwrap(), Some(0));
+        assert_eq!(backend.gpu_mux_get().unwrap(), 0);
+        backend.gpu_mux_set(4).unwrap();
+        assert_eq!(backend.gpu_mux_get().unwrap(), 4);
+        assert_eq!(backend.firmware_attr_get("gpu_mux_mode").unwrap(), Some(0));
+        backend.firmware_attr_set("dgpu_disable", 1).unwrap();
+        assert_eq!(backend.gpu_mux_get().unwrap(), 1);
+        assert!(backend.firmware_attr_set("dgpu_disable", 2).is_err());
+        assert!(backend.firmware_attr_get("unknown").unwrap().is_none());
+        assert!(backend.gpu_mux_set(2).is_err());
+        let _ = std::fs::remove_file(&path);
     }
 
     #[cfg(target_os = "macos")]

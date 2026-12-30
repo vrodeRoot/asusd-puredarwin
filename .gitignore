@@ -38,3 +38,7 @@ test_qemu.sh
 *.img.zst
 *.qcow2
 *.iso
+
+# Local real-hardware test image and its AI update instructions (never commit)
+/asusctl-hw.img
+/AI_HW_IMAGE.md

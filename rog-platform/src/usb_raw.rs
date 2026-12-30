@@ -54,6 +54,9 @@ impl USBRaw {
 #[cfg(target_os = "linux")]
 pub use linux::USBRaw;
 
+/// Darwin stub for USB RAW devices (AniMe Matrix, Slash LED bar, SCSI LED,
+/// XG Mobile). They use vendor control transfers that need the IOKit USB
+/// interface; until that path is ported the CLI reports an explicit refusal.
 #[cfg(not(target_os = "linux"))]
 #[derive(Debug)]
 pub struct USBRaw;
@@ -62,11 +65,28 @@ pub struct USBRaw;
 impl USBRaw {
     pub fn new(id_product: u16) -> crate::error::Result<Self> {
         Err(crate::error::PlatformError::MissingFunction(format!(
-            "USBRaw {id_product:04x} not supported on this platform"
+            "USBRaw {id_product:04x} is not supported on this platform (AniMe/Slash/SCSI/XG Mobile)"
         )))
     }
 
     pub fn write_bytes(&self, _message: &[u8]) -> crate::error::Result<usize> {
         Err(crate::error::PlatformError::NotSupported)
+    }
+}
+
+#[cfg(all(test, not(target_os = "linux")))]
+mod tests {
+    use super::USBRaw;
+    use crate::error::PlatformError;
+
+    #[test]
+    fn darwin_usb_raw_is_explicitly_unsupported() {
+        let err = USBRaw::new(0x193b).unwrap_err();
+        assert!(err.to_string().contains("193b"));
+        assert!(err.to_string().contains("not supported on this platform"));
+        assert!(matches!(
+            USBRaw.write_bytes(&USBRaw, &[0x5d, 0x00]),
+            Err(PlatformError::NotSupported)
+        ));
     }
 }

@@ -104,6 +104,9 @@ static inline bool asus_wmi_dev_writable(uint32_t dev_id)
     case ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY:
     case ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY_VIVO:
     case ASUS_WMI_DEVID_KBD_BACKLIGHT:
+    case ASUS_WMI_DEVID_GPU_MUX:
+    case ASUS_WMI_DEVID_GPU_MUX_VIVO:
+    case ASUS_WMI_DEVID_DGPU:
         return true;
     default:
         return false;
@@ -138,6 +141,11 @@ static inline bool asus_wmi_value_valid_for_dev(uint32_t dev_id, uint32_t value)
     }
     if (dev_id == ASUS_WMI_DEVID_KBD_BACKLIGHT) {
         return value <= 3u;
+    }
+    if (dev_id == ASUS_WMI_DEVID_GPU_MUX ||
+        dev_id == ASUS_WMI_DEVID_GPU_MUX_VIVO ||
+        dev_id == ASUS_WMI_DEVID_DGPU) {
+        return value <= 1u;
     }
     return false;
 }
