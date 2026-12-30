@@ -16,6 +16,7 @@ DefinitionBlock ("", "SSDT", 2, "ASUS", "WMITEST", 1)
             Name (BATL, 80)
             Name (PROF, 0)
             Name (BLVL, 80)
+            Name (KBL, 2)
 
             Method (WMNB, 3, Serialized)
             {
@@ -77,7 +78,7 @@ DefinitionBlock ("", "SSDT", 2, "ASUS", "WMITEST", 1)
                     }
                     If (LEqual (Local0, 0x00050021))
                     {
-                        Return (2)
+                        Return (KBL)
                     }
                     If (LEqual (Local0, 0x00090018))
                     {
@@ -103,6 +104,15 @@ DefinitionBlock ("", "SSDT", 2, "ASUS", "WMITEST", 1)
                         If (LLessEqual (Local1, 2))
                         {
                             PROF = Local1
+                            Return (Zero)
+                        }
+                        Return (0xFFFFFFFE)
+                    }
+                    If (LEqual (Local0, 0x00050021))
+                    {
+                        If (LLessEqual (Local1, 3))
+                        {
+                            KBL = Local1
                             Return (Zero)
                         }
                         Return (0xFFFFFFFE)

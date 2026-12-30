@@ -57,6 +57,7 @@ public:
     IOReturn setChargeLimit(uint32_t limit);
     IOReturn profileGet(uint32_t *out_profile);
     IOReturn profileSet(uint32_t profile);
+    IOReturn setKbdBacklight(uint32_t level);
     IOReturn sensorsRead(uint32_t sensor_id, uint32_t *out_value);
 
 private:

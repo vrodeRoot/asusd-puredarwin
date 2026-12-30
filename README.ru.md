@@ -256,10 +256,19 @@ launchctl unload -w /Library/LaunchDaemons/org.asuslinux.asusd.plist
 
 ## Тестирование
 
-- Локальный QEMU-харнесс PureDarwin (`test_qemu.sh`, игнорируется git)
-  загружает образ, отдаёт бинарники по HTTP на `10.0.2.2:8080`, запускает
-  `asusd` (mock-режим без kext) и управляет `asusctl`; отчёт пишется в
-  `/tmp/opencode/qemu_report.txt`.
+- QEMU-харнесс: `./test_qemu.sh` вызывает `scripts/qemu_kext_test.sh`.
+  По умолчанию он запускает образ с `AsusWMI.kext` в boot kernel collection
+  и тестовой SSDT (`WITH_SSDT=1`); `WITH_SSDT=0 ./scripts/qemu_kext_test.sh`
+  проверяет mock-fallback. Скрипт сам проверяет вывод и возвращает ненулевой
+  код при ошибке. Заглушки SDK для кросс-сборки ставятся
+  `scripts/setup_darwin_sdk.sh`; сборка образа — `scripts/embed_kext.sh`.
+- Сейчас на Darwin работают: профили, лимит заряда, яркость клавиатуры
+  (`leds`, WMI selector `6`), датчики (температура CPU, вентиляторы, MUX),
+  Aura-отправка через IOKit HID (mock при отсутствии устройства), CPU/RAM
+  метрики, переключение профиля при смене питания и IPC `hotkey_pop`.
+- Не реализовано: armoury/TDP, смена GPU MUX, one-shot заряд, AniMe/Slash/
+  SCSI/XG Mobile, загрузка kext без boot-KC обхода и проверка на реальном
+  железе. Подробности и оставшиеся пункты — в [TODO.md](TODO.md).
 - Сборка и тесты kext: `cd kext && make bundle check test` проверяют
   `MH_KEXT_BUNDLE`, plist и whitelist/диапазоны DevID.
 - QEMU-стенд встраивает `AsusWMI.kext` в boot kernel collection, загружается с
@@ -286,6 +295,10 @@ launchctl unload -w /Library/LaunchDaemons/org.asuslinux.asusd.plist
   `ASUSD_HID_DRY_RUN=1`, чтобы смотреть отчёты без устройства.
 - **Проверка на Linux падает на `libudev`:** установи dev-пакеты `libudev`
   или проверяй только Darwin-target.
+
+## Ссылки
+
+- [TODO.md](TODO.md) — что ещё нужно сделать и известные ограничения.
 
 ## Upstream и лицензия
 

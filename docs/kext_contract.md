@@ -33,13 +33,17 @@ are no struct arguments today; only scalar `uint64_t` in/out arrays.
 | `2` | `pop_hotkey_event()` | none | `[code]` | hotkey queue |
 | `3` | `profile_get()` | none | `[profile]` | profile get |
 | `4` | `profile_set(profile)` | `[profile]` | none | profile set, `0..=2` |
-| `5` | `sensor_read(sensor_id)` | `[sensor_id]` | `[value]` | thermal/fan/MUX read-only sensors |
+| `5` | `sensor_read(sensor_id)` | `[sensor_id]` | `[value]` | thermal/fan/MUX/backlight read-only sensors |
+| `6` | `set_kbd_backlight(level)` | `[level]` | none | keyboard backlight `0..=3` |
 
 `DarwinBackend` uses the WMI selectors when the service exists and falls back to
 `MockBackend` on any open or call failure. `platform_profile_choices()` is
 static (`Quiet`, `Balanced`, `Performance`) because the ACPI interface does not
 enumerate choices. `fan_rpms()` reads sensor IDs `2` and `3` (CPU/GPU fan) and
-returns zeros when unavailable. `battery_status()` uses
+returns zeros when unavailable. `cpu_temp()` reads sensor ID `0`
+(millidegrees C). `brightness_get()` reads sensor ID `8` (keyboard
+backlight) and `brightness_set()` uses selector `6` with mock fallback.
+`hotkey_pop()` calls selector `2`. `battery_status()` uses
 `ioreg -r -c AppleSmartBattery -d 1` with mock fallback.
 
 ### Reference kext selectors
@@ -65,6 +69,7 @@ Rust and C++ use this scalar-only contract:
 | `3` | `ProfileGet` | none | `[profile]` | `0=Balanced`, `1=Performance`, `2=Quiet` |
 | `4` | `ProfileSet` | `[profile]` | none | Reject values outside `0..=2` |
 | `5` | `SensorsRead` | `[sensor_id]` | `[value]` | Read-only, `kIOReturnUnsupported` if absent |
+| `6` | `SetKbdBacklight` | `[level]` | none | Only DevID `0x00050021`, `0..=3` |
 
 ## 2. ASUS WMI method and DevID table
 
@@ -123,7 +128,7 @@ device is not present; the kext must translate this to `kIOReturnUnsupported`
 | eGPU power (read-only) | `ASUS_WMI_DEVID_EGPU` | `0x00090019` | `DSTS` | Read-only |
 | Display backlight | `ASUS_WMI_DEVID_BACKLIGHT` | `0x00050011` | `DSTS`/`DEVS` | Allowed only if brightness control selected |
 | Display brightness | `ASUS_WMI_DEVID_BRIGHTNESS` | `0x00050012` | `DSTS`/`DEVS` | Allowed only if brightness control selected |
-| Keyboard backlight | `ASUS_WMI_DEVID_KBD_BACKLIGHT` | `0x00050021` | `DSTS`/`DEVS` | Allowed; HID Aura still separate |
+| Keyboard backlight | `ASUS_WMI_DEVID_KBD_BACKLIGHT` | `0x00050021` | `DSTS`/`DEVS` | Allowed, `0..=3`; HID Aura still separate |
 | Lightbar | `ASUS_WMI_DEVID_LIGHTBAR` | `0x00050025` | `DSTS`/`DEVS` | Not planned initially |
 | Boot sound | `ASUS_WMI_DEVID_BOOT_SOUND` | `0x00130022` | `DSTS`/`DEVS` | Not planned on Darwin |
 

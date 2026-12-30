@@ -19,6 +19,8 @@ static const IOExternalMethodDispatch sMethods[kAsusWMIMethodCount] = {
     { &AsusWMIUserClient::methodProfileSet, 1, 0, 0, 0 },
     /* 5 SensorsRead: scalar in [sensor_id], scalar out [value]. */
     { &AsusWMIUserClient::methodSensorsRead, 1, 0, 1, 0 },
+    /* 6 SetKbdBacklight: scalar in [level 0..3], no output. */
+    { &AsusWMIUserClient::methodSetKbdBacklight, 1, 0, 0, 0 },
 };
 
 bool AsusWMIUserClient::initWithTask(task_t owningTask, void *securityToken,
@@ -259,6 +261,25 @@ IOReturn AsusWMIUserClient::methodProfileSet(OSObject *target, void *reference,
         return kIOReturnBadArgument;
     }
     return uc->_driver->profileSet(profile);
+}
+
+IOReturn AsusWMIUserClient::methodSetKbdBacklight(OSObject *target, void *reference,
+                                                  IOExternalMethodArguments *arguments)
+{
+    (void)reference;
+    AsusWMIUserClient *uc = OSDynamicCast(AsusWMIUserClient, target);
+    if (!uc || !uc->_driver) {
+        return kIOReturnNotReady;
+    }
+    if (!arguments || arguments->scalarInputCount != 1 ||
+        arguments->scalarOutputCount != 0 || !arguments->scalarInput) {
+        return kIOReturnBadArgument;
+    }
+    uint32_t level = (uint32_t)arguments->scalarInput[0];
+    if (!asus_wmi_value_valid_for_dev(ASUS_WMI_DEVID_KBD_BACKLIGHT, level)) {
+        return kIOReturnBadArgument;
+    }
+    return uc->_driver->setKbdBacklight(level);
 }
 
 IOReturn AsusWMIUserClient::methodSensorsRead(OSObject *target, void *reference,

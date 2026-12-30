@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use config_traits::{StdConfig, StdConfigLoad2};
+use rog_aura::AuraEffect;
 use rog_platform::asus_armoury::FirmwareAttribute;
 use rog_platform::cpu::CPUEPP;
 use rog_platform::platform::PlatformProfile;
@@ -63,6 +64,12 @@ pub struct Config {
     /// Some(true) = ON. Re-applied when the device appears.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub xgm_led_enabled: Option<bool>,
+    /// Darwin: persisted Aura effect.
+    #[serde(default)]
+    pub aura_effect: Option<AuraEffect>,
+    /// Darwin: persisted profile tuning toggle.
+    #[serde(default)]
+    pub tuning_enabled: bool,
     /// Temporary state for AC/Batt
     #[serde(skip)]
     pub last_power_plugged: u8,
@@ -119,6 +126,8 @@ impl Default for Config {
             screenpad_gamma: Default::default(),
             screenpad_sync_primary: Default::default(),
             xgm_led_enabled: Default::default(),
+            aura_effect: None,
+            tuning_enabled: false,
         }
     }
 }
@@ -203,6 +212,8 @@ impl From<Config611> for Config {
             screenpad_gamma: None,
             screenpad_sync_primary: Default::default(),
             xgm_led_enabled: Default::default(),
+            aura_effect: None,
+            tuning_enabled: false,
         };
 
         config.ac_profile_tunings = c.ac_profile_tunings;
@@ -276,6 +287,8 @@ impl From<Config601> for Config {
             screenpad_gamma: None,
             screenpad_sync_primary: Default::default(),
             xgm_led_enabled: Default::default(),
+            aura_effect: None,
+            tuning_enabled: false,
         }
     }
 }

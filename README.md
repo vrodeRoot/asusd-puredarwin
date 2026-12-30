@@ -17,7 +17,7 @@ userspace stack for `asusd` and `asusctl`.
 > (AI-assisted development). All changes still require human review and testing
 > on real hardware.
 
-**Progress checklist:** [TODO_PORT.md](TODO_PORT.md) · **Kext plan:** [TODO_KEXT.md](TODO_KEXT.md) · **Port notes:** [docs/PUREDARWIN.md](docs/PUREDARWIN.md) · **Kext guide:** [docs/PUREDARWIN_KEXT.md](docs/PUREDARWIN_KEXT.md)
+**Progress checklist:** [TODO_PORT.md](TODO_PORT.md) · **Kext plan:** [TODO_KEXT.md](TODO_KEXT.md) · **Remaining work:** [TODO.md](TODO.md) · **Port notes:** [docs/PUREDARWIN.md](docs/PUREDARWIN.md) · **Kext guide:** [docs/PUREDARWIN_KEXT.md](docs/PUREDARWIN_KEXT.md)
 
 ## Contents
 
@@ -87,7 +87,7 @@ export RUST_LOG=info
   `/tmp/asusd-mock.json` when the service or ACPI methods are unavailable.
 - **Kernel driver.** `kext/AsusWMI.kext` implements the whitelisted WMI
   transport over ACPI (`WMNB`/`IANE`) and the scalar `IOUserClient` selectors
-  `0..=5`. On PureDarwin it uses the uACPI API exported by
+  `0..=6`. On PureDarwin it uses the uACPI API exported by
   `PDACPIPlatform.kext`. See [docs/PUREDARWIN_KEXT.md](docs/PUREDARWIN_KEXT.md).
 - **IOKit HID.** `rog-platform::hid_raw` uses `IOHIDDevice` for ASUS VID
   `0x0b05` and PIDs `0x1866`, `0x19b6`, `0x1854`, `0x1869`, `0x1862`, with an
@@ -108,15 +108,25 @@ Whitelisted controls on Darwin:
 - **Battery charge limit:** WMI DevID `0x00120057`, range `40..=100`.
 - **Platform profiles:** `Quiet`, `Balanced`, `Performance` via DevIDs
   `0x00120075` / `0x00110019` when the kext provides them; otherwise mock.
-- **Sensors:** read-only temperature, fan RPM and MUX/dGPU/backlight values via
-  selector `5`; no fan-control writes.
-- **Battery status:** `ioreg` `AppleSmartBattery` with mock fallback.
-- **Aura lighting:** IPC state and IOKit HID write attempts; mock in QEMU.
-- **Brightness:** daemon-side mock state (`0..=100`).
+- **Sensors:** CPU temperature, fan RPM, MUX state and backlight values via
+  read-only selector `5`; no fan-control writes. CPU temperature also feeds
+  `rog_platform::cpu::get_cpu_temp()`, and CPU model/frequency/RAM usage use
+  `sysctlbyname`/`vm_stat`.
+- **Battery status and AC state:** `ioreg` `AppleSmartBattery` with mock
+  fallback; a background monitor applies the saved AC/battery profile on power
+  source changes.
+- **Keyboard backlight:** WMI selector `6` (`0..=3`) with mock fallback;
+  `asusctl leds get/set/next/prev` uses it.
+- **Aura lighting:** the daemon builds `0x5d 0xb3`/`0x5d 0xbd` reports and
+  writes them via IOKit HID (`USE`/`APPLY` packets included), persists the last
+  effect, and falls back to in-memory mock state when no HID device exists.
+- **Hotkeys:** kext queue is exposed through the `hotkey_pop` IPC method.
 
 Explicitly not implemented on Darwin: EC port access, fan control/fan curves,
-AniMe Matrix, Slash LED bar, SCSI LEDs, firmware/armoury attributes, GPU MUX
-toggling.
+AniMe Matrix, Slash LED bar, SCSI LEDs, XG Mobile LEDs, firmware/armoury
+attributes, GPU MUX toggling/set, one-shot full charge, and real-hardware
+kext loading without the boot-KC workaround. Real HID/Aura and kext behaviour
+on actual ASUS hardware is not yet verified; see [TODO.md](TODO.md).
 
 ### `asusctl` commands on Darwin
 

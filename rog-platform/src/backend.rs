@@ -35,6 +35,35 @@ pub trait PlatformBackend: Send + Sync {
     fn battery_present(&self) -> bool;
     fn battery_status(&self) -> Result<String>;
 
+    /// CPU temperature in degrees Celsius, when available.
+    fn cpu_temp(&self) -> Option<f32> {
+        None
+    }
+
+    /// GPU temperature in degrees Celsius, when available.
+    fn gpu_temp(&self) -> Option<f32> {
+        None
+    }
+
+    /// Keyboard LED backlight level (0 = off, 3 = high).
+    fn brightness_get(&self) -> Result<u8> {
+        Err(PlatformError::NotSupported)
+    }
+
+    fn brightness_set(&self, _level: u8) -> Result<()> {
+        Err(PlatformError::NotSupported)
+    }
+
+    /// AC adapter connection state, when it can be detected.
+    fn ac_online(&self) -> Option<bool> {
+        None
+    }
+
+    /// Pop one pending hotkey event, if the backend provides them.
+    fn hotkey_pop(&self) -> Option<u32> {
+        None
+    }
+
     /// TDP/PPT settings (firmware-attributes). `None` when unsupported.
     fn tdp_get(&self, _name: &str) -> Result<Option<i32>> {
         Ok(None)
@@ -84,6 +113,12 @@ pub fn default_backend() -> Arc<dyn PlatformBackend> {
 pub struct MockState {
     pub charge_limit: u8,
     pub profile: PlatformProfile,
+    #[serde(default = "default_brightness")]
+    pub brightness: u8,
+}
+
+fn default_brightness() -> u8 {
+    2
 }
 
 impl Default for MockState {
@@ -91,7 +126,18 @@ impl Default for MockState {
         Self {
             charge_limit: 100,
             profile: PlatformProfile::Balanced,
+            brightness: default_brightness(),
         }
+    }
+}
+
+fn validate_brightness(level: u8) -> Result<()> {
+    if level <= 3 {
+        Ok(())
+    } else {
+        Err(PlatformError::Backend(format!(
+            "keyboard brightness {level} outside allowed range 0..=3"
+        )))
     }
 }
 
@@ -198,8 +244,22 @@ impl PlatformBackend for FileMockBackend {
         Ok("Emulated".to_string())
     }
 
+    fn brightness_get(&self) -> Result<u8> {
+        Ok(self.load().brightness)
+    }
+
+    fn brightness_set(&self, level: u8) -> Result<()> {
+        validate_brightness(level)?;
+        let mut state = self.load();
+        state.brightness = level;
+        self.save(&state)
+    }
+
     fn supports(&self, feature: &str) -> bool {
-        matches!(feature, "platform_profile" | "charge_control_end_threshold")
+        matches!(
+            feature,
+            "platform_profile" | "charge_control_end_threshold" | "brightness"
+        )
     }
 }
 
@@ -227,8 +287,17 @@ impl PlatformBackend for MemoryMockBackend {
     fn fan_rpms(&self) -> (i32, i32, i32) { (0, 0, 0) }
     fn battery_present(&self) -> bool { false }
     fn battery_status(&self) -> Result<String> { Ok("Emulated".into()) }
+    fn brightness_get(&self) -> Result<u8> { Ok(self.state.lock().unwrap().brightness) }
+    fn brightness_set(&self, level: u8) -> Result<()> {
+        validate_brightness(level)?;
+        self.state.lock().unwrap().brightness = level;
+        Ok(())
+    }
     fn supports(&self, feature: &str) -> bool {
-        matches!(feature, "platform_profile" | "charge_control_end_threshold")
+        matches!(
+            feature,
+            "platform_profile" | "charge_control_end_threshold" | "brightness"
+        )
     }
 }
 
@@ -451,6 +520,12 @@ pub mod darwin {
             let out = self.call(5, &[sensor_id as u64], 1)?;
             Ok(out.first().copied().unwrap_or(0) as u32)
         }
+
+        /// Selector 6: write the keyboard backlight level (0..=3).
+        pub fn set_kbd_backlight(&self, level: u8) -> Result<()> {
+            validate_brightness(level)?;
+            self.call(6, &[level as u64], 0).map(|_| ())
+        }
     }
 
     impl Drop for WmiClient {
@@ -596,6 +671,64 @@ pub mod darwin {
             (0, 0, 0)
         }
 
+        fn cpu_temp(&self) -> Option<f32> {
+            let wmi = self.wmi.as_ref()?;
+            // Selector 5 returns millidegrees Celsius for the CPU thermal zone.
+            match wmi.sensors_read(0) {
+                Ok(v) if v <= 150_000 => Some(v as f32 / 1000.0),
+                _ => None,
+            }
+        }
+
+        fn gpu_temp(&self) -> Option<f32> {
+            let wmi = self.wmi.as_ref()?;
+            match wmi.sensors_read(1) {
+                Ok(v) if v <= 150_000 => Some(v as f32 / 1000.0),
+                _ => None,
+            }
+        }
+
+        fn gpu_mux_get(&self) -> Result<u8> {
+            let wmi = self.wmi.as_ref().ok_or(PlatformError::NotSupported)?;
+            let raw = wmi.sensors_read(4).map_err(|e| PlatformError::Backend(e.to_string()))?;
+            Ok((raw & 0x1) as u8)
+        }
+
+        fn brightness_get(&self) -> Result<u8> {
+            if let Some(wmi) = &self.wmi
+                && let Ok(raw) = wmi.sensors_read(8)
+                && raw <= 3
+            {
+                return Ok(raw as u8);
+            }
+            self.mock.brightness_get()
+        }
+
+        fn brightness_set(&self, level: u8) -> Result<()> {
+            validate_brightness(level)?;
+            if let Some(wmi) = &self.wmi {
+                match wmi.set_kbd_backlight(level) {
+                    Ok(()) => {
+                        let _ = self.mock.brightness_set(level);
+                        return Ok(());
+                    }
+                    Err(e) => warn!("AsusWMI brightness_set failed ({e}); using mock"),
+                }
+            }
+            self.mock.brightness_set(level)
+        }
+
+        fn ac_online(&self) -> Option<bool> {
+            ac_online()
+        }
+
+        fn hotkey_pop(&self) -> Option<u32> {
+            let wmi = self.wmi.as_ref()?;
+            wmi.pop_hotkey_event()
+                .ok()
+                .filter(|code| *code != 0)
+        }
+
         fn battery_present(&self) -> bool {
             battery_info().map(|(present, _)| present).unwrap_or(false)
         }
@@ -609,10 +742,38 @@ pub mod darwin {
 
         fn supports(&self, feature: &str) -> bool {
             match feature {
-                "charge_control_end_threshold" | "platform_profile" => true,
+                "charge_control_end_threshold"
+                | "platform_profile"
+                | "brightness"
+                | "gpu_mux"
+                | "cpu_temp"
+                | "fan_rpms" => true,
                 _ => false,
             }
         }
+    }
+
+    /// Read AC adapter state from the AppleSmartBattery/ACAdapter nodes.
+    fn ac_online() -> Option<bool> {
+        let out = std::process::Command::new("ioreg")
+            .args(["-r", "-c", "AppleSmartBattery", "-d", "1"])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        for line in text.lines() {
+            if line.contains("ExternalConnected") {
+                if line.contains("Yes") || line.contains("= 1") || line.contains("= 0x1") {
+                    return Some(true);
+                }
+                if line.contains("No") || line.contains("= 0") || line.contains("= 0x0") {
+                    return Some(false);
+                }
+            }
+        }
+        None
     }
 
     /// Read battery state from the IORegistry `AppleSmartBattery` node via
@@ -688,6 +849,31 @@ mod tests {
         assert!(backend.charge_limit_set(10).is_err());
         backend.platform_profile_set(PlatformProfile::Performance).unwrap();
         assert_eq!(backend.platform_profile_get().unwrap(), PlatformProfile::Performance);
+        assert_eq!(backend.brightness_get().unwrap(), 2);
+        backend.brightness_set(0).unwrap();
+        assert_eq!(backend.brightness_get().unwrap(), 0);
+        assert!(backend.brightness_set(4).is_err());
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn brightness_range_is_enforced() {
+        assert!(validate_brightness(0).is_ok());
+        assert!(validate_brightness(3).is_ok());
+        assert!(validate_brightness(4).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn parse_ioreg_power_fields() {
+        let sample = r#"
+            "BatteryInstalled" = Yes
+            "CurrentCapacity" = 40
+            "MaxCapacity" = 80
+            "IsCharging" = Yes
+            "ExternalConnected" = Yes
+        "#;
+        assert_eq!(parse_ioreg_u64(sample, "CurrentCapacity"), Some(40));
+        assert_eq!(parse_ioreg_u64(sample, "MaxCapacity"), Some(80));
     }
 }

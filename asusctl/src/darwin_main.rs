@@ -6,12 +6,13 @@
 use std::error::Error;
 
 use env_logger::Env;
-use rog_aura::AuraEffect;
+use rog_aura::keyboard::{AuraPowerState, LaptopAuraPower};
+use rog_aura::{AuraEffect, PowerZones};
 use rog_ipc::Client;
 use rog_platform::platform::PlatformProfile;
 use serde_json::{json, Value};
 
-use crate::aura_cli::SetAuraBuiltin;
+use crate::aura_cli::{SetAuraBuiltin, SetAuraZoneEnabled};
 use crate::cli_opts::*;
 
 type Res<T> = Result<T, Box<dyn Error>>;
@@ -66,12 +67,71 @@ fn dispatch(parsed: &CliStart) -> Res<()> {
         CliCommand::Aura(a) => match &a.command {
             AuraSubCommand::Effect(mode) => handle_aura(&mut client, mode)?,
             AuraSubCommand::PowerTuf(p) => {
-                call(&mut client, "aura_set_power", json!({"awake": p.awake, "boot": p.boot, "sleep": p.sleep, "shutdown": p.shutdown, "keyboard": p.keyboard, "lightbar": p.lightbar}))?;
-                println!("Aura power state updated (mock backend)");
+                let power = LaptopAuraPower {
+                    states: vec![AuraPowerState {
+                        zone: PowerZones::Keyboard,
+                        boot: p.boot.unwrap_or(false),
+                        awake: p.awake.unwrap_or(false),
+                        sleep: p.sleep.unwrap_or(false),
+                        shutdown: p.shutdown.unwrap_or(false),
+                    }],
+                };
+                let res = call(&mut client, "aura_set_power", serde_json::to_value(power)?)?;
+                print_aura_result(&res, "Aura power state updated");
             }
-            AuraSubCommand::Power(_) => {
-                call(&mut client, "aura_set_power", json!({"zone": "keyboard"}))?;
-                println!("Aura power state updated (mock backend)");
+            AuraSubCommand::Power(p) => {
+                let mut states = Vec::new();
+                match &p.command {
+                    Some(SetAuraZoneEnabled::Keyboard(z)) => states.push(AuraPowerState {
+                        zone: PowerZones::Keyboard,
+                        boot: z.boot,
+                        awake: z.awake,
+                        sleep: z.sleep,
+                        shutdown: z.shutdown,
+                    }),
+                    Some(SetAuraZoneEnabled::Logo(z)) => states.push(AuraPowerState {
+                        zone: PowerZones::Logo,
+                        boot: z.boot,
+                        awake: z.awake,
+                        sleep: z.sleep,
+                        shutdown: z.shutdown,
+                    }),
+                    Some(SetAuraZoneEnabled::Lightbar(z)) => states.push(AuraPowerState {
+                        zone: PowerZones::Lightbar,
+                        boot: z.boot,
+                        awake: z.awake,
+                        sleep: z.sleep,
+                        shutdown: z.shutdown,
+                    }),
+                    Some(SetAuraZoneEnabled::Lid(z)) => states.push(AuraPowerState {
+                        zone: PowerZones::Lid,
+                        boot: z.boot,
+                        awake: z.awake,
+                        sleep: z.sleep,
+                        shutdown: z.shutdown,
+                    }),
+                    Some(SetAuraZoneEnabled::RearGlow(z)) => states.push(AuraPowerState {
+                        zone: PowerZones::RearGlow,
+                        boot: z.boot,
+                        awake: z.awake,
+                        sleep: z.sleep,
+                        shutdown: z.shutdown,
+                    }),
+                    Some(SetAuraZoneEnabled::Ally(z)) => states.push(AuraPowerState {
+                        zone: PowerZones::Ally,
+                        boot: z.boot,
+                        awake: z.awake,
+                        sleep: z.sleep,
+                        shutdown: z.shutdown,
+                    }),
+                    None => {
+                        println!("Specify a power zone (keyboard, logo, lightbar, lid, rear-glow, ally)");
+                        return Ok(());
+                    }
+                }
+                let power = LaptopAuraPower { states };
+                let res = call(&mut client, "aura_set_power", serde_json::to_value(power)?)?;
+                print_aura_result(&res, "Aura power state updated");
             }
         },
         CliCommand::Brightness(cmd) => handle_brightness(&mut client, cmd)?,
@@ -101,6 +161,14 @@ fn dispatch(parsed: &CliStart) -> Res<()> {
         }
     }
     Ok(())
+}
+
+fn print_aura_result(value: &Value, ok_msg: &str) {
+    if value.get("sent").and_then(|v| v.as_bool()).unwrap_or(false) {
+        println!("{ok_msg} (sent to HID device)");
+    } else {
+        println!("{ok_msg} (mock: no ASUS HID device)");
+    }
 }
 
 fn handle_aura(client: &mut Client, mode: &LedModeCommand) -> Res<()> {
@@ -151,8 +219,9 @@ fn handle_aura(client: &mut Client, mode: &LedModeCommand) -> Res<()> {
         let effect: AuraEffect = AuraEffect::from(cmd);
         let mode_name = <&str>::from(&effect.mode);
         let value = serde_json::to_value(&effect)?;
-        call(client, "aura_set_effect", value)?;
+        let res = call(client, "aura_set_effect", value)?;
         println!("Aura effect set to {mode_name} (colour1={:?})", effect.colour1);
+        print_aura_result(&res, "Aura effect");
     }
     Ok(())
 }
@@ -174,12 +243,12 @@ fn handle_brightness(client: &mut Client, cmd: &BrightnessCommand) -> Res<()> {
             }
         }
         BrightnessSubCommand::Next(_) => {
-            let next = current.saturating_add(20).min(100);
+            let next = current.saturating_add(1).min(3);
             call(client, "brightness_set", json!({"level": next}))?;
             println!("Keyboard led brightness set to {next}");
         }
         BrightnessSubCommand::Prev(_) => {
-            let prev = current.saturating_sub(20);
+            let prev = current.saturating_sub(1);
             call(client, "brightness_set", json!({"level": prev}))?;
             println!("Keyboard led brightness set to {prev}");
         }
@@ -229,10 +298,12 @@ fn handle_profile(client: &mut Client, cmd: &ProfileCommand) -> Res<()> {
             }
         }
         ProfileSubCommand::Get(_) => {
+            let ac = call(client, "platform_profile_ac_get", json!({}))?;
+            let bat = call(client, "platform_profile_battery_get", json!({}))?;
             println!("Active profile: {current:?}");
             println!();
-            println!("AC profile {:?}", current);
-            println!("Battery profile {:?}", current);
+            println!("AC profile {}", ac.as_str().unwrap_or("unknown"));
+            println!("Battery profile {}", bat.as_str().unwrap_or("unknown"));
         }
         ProfileSubCommand::Tuning(t) => match t.enable {
             Some(v) => {
@@ -257,12 +328,8 @@ fn handle_battery(client: &mut Client, cmd: &BatteryCommand) -> Res<()> {
             call(client, "charge_limit_set", json!({"limit": l.limit}))?;
             println!("Current battery charge limit: {}%", l.limit);
         }
-        BatterySubCommand::OneShot(o) => {
-            if let Some(p) = o.percent {
-                call(client, "charge_limit_set", json!({"limit": p}))?;
-            }
-            call(client, "one_shot_full_charge", json!({}))?;
-            println!("One-shot full charge requested (mock backend)");
+        BatterySubCommand::OneShot(_) => {
+            println!("One-shot full charge is not supported on the Darwin backend");
         }
         BatterySubCommand::Info(_) => {
             let limit = call(client, "charge_limit_get", json!({}))?;
@@ -288,6 +355,24 @@ fn handle_info(client: &mut Client, info_opt: &InfoCommand) -> Res<()> {
         "Battery status: {}",
         info["battery_status"].as_str().unwrap_or("unknown")
     );
+    if let Some(temp) = info["cpu_temp"].as_f64() {
+        println!("CPU temperature: {temp:.1} C");
+    }
+    if let Some(temp) = info["gpu_temp"].as_f64() {
+        println!("GPU temperature: {temp:.1} C");
+    }
+    if let Some(b) = info["brightness"].as_u64() {
+        println!("Keyboard brightness: {b}");
+    }
+    if let Some(mux) = info["gpu_mux"].as_u64() {
+        println!("GPU MUX: {mux}");
+    }
+    if let Some(ac) = info["ac_online"].as_bool() {
+        println!("AC online: {ac}");
+    }
+    if let Some(rpms) = info["fan_rpms"].as_array() {
+        println!("Fan RPMs: {rpms:?}");
+    }
 
     if info_opt.show_supported {
         let interfaces = call(client, "supported_interfaces", json!({}))?;

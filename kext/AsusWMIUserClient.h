@@ -14,7 +14,8 @@ enum {
     kAsusWMIMethodProfileGet = 3,
     kAsusWMIMethodProfileSet = 4,
     kAsusWMIMethodSensorsRead = 5,
-    kAsusWMIMethodCount = 6
+    kAsusWMIMethodSetKbdBacklight = 6,
+    kAsusWMIMethodCount = 7
 };
 
 class AsusWMIUserClient : public IOUserClient {
@@ -49,6 +50,8 @@ public:
                                      IOExternalMethodArguments *arguments);
     static IOReturn methodSensorsRead(OSObject *target, void *reference,
                                       IOExternalMethodArguments *arguments);
+    static IOReturn methodSetKbdBacklight(OSObject *target, void *reference,
+                                          IOExternalMethodArguments *arguments);
 
 private:
     IOReturn popHotkeyEvent(uint32_t *out_code);

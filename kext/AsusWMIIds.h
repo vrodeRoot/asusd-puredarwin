@@ -103,6 +103,7 @@ static inline bool asus_wmi_dev_writable(uint32_t dev_id)
     case ASUS_WMI_DEVID_RSOC:
     case ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY:
     case ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY_VIVO:
+    case ASUS_WMI_DEVID_KBD_BACKLIGHT:
         return true;
     default:
         return false;
@@ -134,6 +135,9 @@ static inline bool asus_wmi_value_valid_for_dev(uint32_t dev_id, uint32_t value)
     if (dev_id == ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY ||
         dev_id == ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY_VIVO) {
         return asus_wmi_profile_valid(value);
+    }
+    if (dev_id == ASUS_WMI_DEVID_KBD_BACKLIGHT) {
+        return value <= 3u;
     }
     return false;
 }

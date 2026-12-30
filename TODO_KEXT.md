@@ -101,5 +101,6 @@
   публикация сервиса в `ioreg`, backend `darwin-asuswmi+mock`, изменение
   профиля и лимита заряда через WMI, а также отказ `battery limit 20` и
   `profile set low-power`.
-- Selector `5` покрывает read-only датчики температуры/вентиляторов/MUX;
-  отдельного selector `6` нет, `fan_rpms()` использует sensor IDs `2`/`3`.
+- Selector `5` покрывает read-only датчики температуры/вентиляторов/MUX/
+  яркости; selector `6` (`SetKbdBacklight`, `0..=3`) добавлен для яркости
+  клавиатуры. `fan_rpms()` использует sensor IDs `2`/`3`.

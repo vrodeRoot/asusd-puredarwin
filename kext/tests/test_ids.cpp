@@ -36,6 +36,7 @@ int main()
     assert(asus_wmi_dev_writable(ASUS_WMI_DEVID_RSOC));
     assert(asus_wmi_dev_writable(ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY));
     assert(asus_wmi_dev_writable(ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY_VIVO));
+    assert(asus_wmi_dev_writable(ASUS_WMI_DEVID_KBD_BACKLIGHT));
     assert(!asus_wmi_dev_writable(ASUS_WMI_DEVID_CPU_FAN_CTRL));
     assert(!asus_wmi_dev_writable(ASUS_WMI_DEVID_GPU_FAN_CTRL));
     assert(!asus_wmi_dev_writable(ASUS_WMI_DEVID_GPU_MUX));
@@ -64,6 +65,9 @@ int main()
     assert(!asus_wmi_value_valid_for_dev(
         ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY, 3));
     assert(!asus_wmi_value_valid_for_dev(ASUS_WMI_DEVID_CPU_FAN_CTRL, 1));
+    assert(asus_wmi_value_valid_for_dev(ASUS_WMI_DEVID_KBD_BACKLIGHT, 0));
+    assert(asus_wmi_value_valid_for_dev(ASUS_WMI_DEVID_KBD_BACKLIGHT, 3));
+    assert(!asus_wmi_value_valid_for_dev(ASUS_WMI_DEVID_KBD_BACKLIGHT, 4));
 
     std::puts("AsusWMIIds tests passed");
     return 0;

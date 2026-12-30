@@ -39,12 +39,31 @@ RUSTUP_TOOLCHAIN=stable-x86_64-unknown-linux-gnu \
   cargo build --release --target x86_64-apple-darwin -p asusd -p asusctl
 ```
 
+## What works and what is mock
+
+- Profiles and charge limit use `AsusWMI.kext` selectors `0`/`1`/`3`/`4`
+  with mock fallback; verified in QEMU with the test SSDT.
+- Keyboard backlight uses selector `6` (`0..=3`) and sensor `8`; verified in
+  QEMU. CPU temperature and fan RPM use selector `5`; verified in QEMU.
+- Aura builds real HID reports and writes them through IOKit when an ASUS
+  device is present; in QEMU it falls back to mock state.
+- CPU model/frequency use `sysctlbyname`, RAM uses `vm_stat`; hotkeys are
+  exposed through the `hotkey_pop` IPC method; a background thread switches
+  profiles on AC/battery changes using `ioreg` AC state.
+- Still unsupported: armoury/TDP attributes, GPU MUX writes, one-shot
+  charge, AniMe/Slash/SCSI/XG Mobile, kext notification port push, and real
+  hardware validation. See `TODO.md`.
+
 ## QEMU smoke test
 
-`test_qemu.sh` (git-ignored) boots the unpacked PureDarwin image with KVM,
-hosts the binaries over HTTP on `10.0.2.2:8080`, downloads them into the
-guest, starts `asusd` with a test socket/config dir, exercises `asusctl`,
-and writes the serial report to `/tmp/opencode/qemu_report.txt`.
+`./test_qemu.sh` runs `scripts/qemu_kext_test.sh`. It boots the image with
+KVM, hosts the binaries over HTTP on `10.0.2.2:8080`, downloads them into
+the guest, starts `asusd` with a test socket/config dir, exercises `asusctl`,
+and asserts the output (backend, profile changes, charge limit, negative
+values, brightness, one-shot rejection, Aura fallback, CPU temp/fan RPM with
+SSDT). Set `WITH_SSDT=0` to test the mock fallback. Build the test image with
+`scripts/embed_kext.sh`; install cross-compile stubs with
+`scripts/setup_darwin_sdk.sh`.
 
 
 ## Kext integration
