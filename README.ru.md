@@ -106,6 +106,16 @@ export RUST_LOG=info
 ./asusctl battery limit 80
 ```
 
+Установка в PureDarwin из релиза на GitHub (бинарники, `AsusWMI.kext`,
+задание launchd):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/vrodeRoot/asusd-puredarwin/puredarwin-port/scripts/install.sh | sudo sh
+```
+
+`VERSION=puredarwin-port-v0.2.0` задаёт релиз; `SKIP_KEXT=1` и
+`SKIP_SERVICE=1` пропускают соответствующие шаги.
+
 ## Изменения относительно upstream
 
 - **Без D-Bus на Darwin.** `rog-ipc` заменяет `zbus`/`rog-dbus` на
