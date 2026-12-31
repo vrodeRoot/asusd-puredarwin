@@ -43,3 +43,6 @@ test_qemu.sh
 /asusctl-hw.img
 /AI_HW_IMAGE.md
 /TODO_ETAP4.md
+
+# Local kext security audit (never commit)
+/AUDIT_KEXT.md

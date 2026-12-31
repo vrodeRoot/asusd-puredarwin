@@ -18,6 +18,7 @@
 #endif
 
 class AsusWMIUserClient;
+class IOTimerEventSource;
 
 /*
  * Driver for the ASUS ACPI/WMI device (PNP0C14/ASUS010, _UID "ATK").
@@ -42,7 +43,7 @@ public:
                                    IOUserClient **handler) APPLE_KEXT_OVERRIDE;
 
     /* Called by AsusWMIUserClient on start/close. */
-    void setUserClient(AsusWMIUserClient *uc);
+    bool setUserClient(AsusWMIUserClient *uc);
     void clearUserClient(AsusWMIUserClient *uc);
 
     /*
@@ -73,15 +74,21 @@ private:
     void logDstsDiagnostics();
     IOReturn readSensorDev(uint32_t dev_id, uint32_t *out_value);
     IOReturn convertSensor(uint32_t sensor_id, uint32_t raw, uint32_t *out_value);
+    static void timerFired(OSObject *owner, IOTimerEventSource *sender);
+    void deferredStartTimerFired(IOTimerEventSource *sender);
+    void stopDeferredStartTimer();
 
     IOACPIPlatformDevice *_provider;
     IOService *_expert;
     void *_acpiNode;
     AsusWMIUserClient *_userClient;
     IOLock *_lock;
+    IOTimerEventSource *_deferredTimer;
     uint32_t _dstsMethodId;
     uint32_t _profileDevId;
+    uint32_t _deferredRetries;
     bool _profileSupported;
+    bool _stopping;
 };
 
 #endif /* ASUSWMI_H */

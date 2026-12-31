@@ -61,9 +61,11 @@ public:
 
 private:
     IOReturn popHotkeyEvent(uint32_t *out_code);
+    static AsusWMI *retainDriver(AsusWMIUserClient *uc);
 
     AsusWMI *_driver;
     bool _privileged;
+    bool _closing;
     static const int kQueueSize = 64;
     uint32_t _queue[kQueueSize];
     volatile uint32_t _head;

@@ -25,6 +25,14 @@ static const IOExternalMethodDispatch sMethods[kAsusWMIMethodCount] = {
     { &AsusWMIUserClient::methodSetDev, 2, 0, 0, 0 },
 };
 
+static void clearScalarOutput(IOExternalMethodArguments *arguments)
+{
+    if (arguments && arguments->scalarOutput &&
+        arguments->scalarOutputCount > 0) {
+        arguments->scalarOutput[0] = 0;
+    }
+}
+
 bool AsusWMIUserClient::initWithTask(task_t owningTask, void *securityToken,
                                      UInt32 type, OSDictionary *properties)
 {
@@ -33,15 +41,17 @@ bool AsusWMIUserClient::initWithTask(task_t owningTask, void *securityToken,
     }
     _driver = nullptr;
     _privileged = false;
+    _closing = false;
     _head = 0;
     _tail = 0;
     _dropped = 0;
     _lock = IOLockAlloc();
     _notifyPort = MACH_PORT_NULL;
-    _dataQueue = IOSharedDataQueue::withCapacity(64 * (UInt32)sizeof(uint32_t));
+    _dataQueue = nullptr;
     if (!_lock) {
         return false;
     }
+    _dataQueue = IOSharedDataQueue::withCapacity(64 * (UInt32)sizeof(uint32_t));
     IOReturn privRet = IOUserClient::clientHasPrivilege(
         securityToken, kIOClientPrivilegeAdministrator);
     _privileged = (privRet == kIOReturnSuccess);
@@ -53,43 +63,62 @@ bool AsusWMIUserClient::start(IOService *provider)
     if (!IOUserClient::start(provider)) {
         return false;
     }
-    _driver = OSDynamicCast(AsusWMI, provider);
-    if (!_driver) {
+    AsusWMI *driver = OSDynamicCast(AsusWMI, provider);
+    if (!driver) {
         IOUserClient::stop(provider);
         return false;
     }
-    _driver->setUserClient(this);
+    if (!_lock) {
+        IOUserClient::stop(provider);
+        return false;
+    }
+    driver->retain();
+    if (!driver->setUserClient(this)) {
+        driver->release();
+        IOUserClient::stop(provider);
+        return false;
+    }
+    IOLockLock(_lock);
+    _driver = driver;
+    _closing = false;
+    IOLockUnlock(_lock);
     return true;
 }
 
 void AsusWMIUserClient::stop(IOService *provider)
 {
-    // Detach from the driver before freeing state so no in-flight hotkey
-    // notification can touch this client after stop() begins.
-    if (_driver) {
-        _driver->clearUserClient(this);
-        _driver = nullptr;
-    }
+    AsusWMI *driver = nullptr;
+    IOSharedDataQueue *queue = nullptr;
+    mach_port_t port = MACH_PORT_NULL;
+
     if (_lock) {
         IOLockLock(_lock);
-        if (_notifyPort != MACH_PORT_NULL) {
-            IOUserClient::releaseNotificationPort(_notifyPort);
-            _notifyPort = MACH_PORT_NULL;
-        }
-        IOSharedDataQueue *queue = _dataQueue;
+        _closing = true;
+        driver = _driver;
+        _driver = nullptr;
+        port = _notifyPort;
+        _notifyPort = MACH_PORT_NULL;
+        queue = _dataQueue;
         _dataQueue = nullptr;
         IOLockUnlock(_lock);
-        if (queue) {
-            queue->release();
-        }
-        IOLockFree(_lock);
-        _lock = nullptr;
     } else {
-        if (_dataQueue) {
-            _dataQueue->release();
-            _dataQueue = nullptr;
-        }
+        _closing = true;
+        driver = _driver;
+        _driver = nullptr;
+        port = _notifyPort;
         _notifyPort = MACH_PORT_NULL;
+        queue = _dataQueue;
+        _dataQueue = nullptr;
+    }
+    if (driver) {
+        driver->clearUserClient(this);
+        driver->release();
+    }
+    if (port != MACH_PORT_NULL) {
+        IOUserClient::releaseNotificationPort(port);
+    }
+    if (queue) {
+        queue->release();
     }
     _privileged = false;
     IOUserClient::stop(provider);
@@ -97,30 +126,40 @@ void AsusWMIUserClient::stop(IOService *provider)
 
 void AsusWMIUserClient::free()
 {
-    if (_driver) {
-        _driver->clearUserClient(this);
-        _driver = nullptr;
-    }
+    AsusWMI *driver = nullptr;
+    IOSharedDataQueue *queue = nullptr;
+    mach_port_t port = MACH_PORT_NULL;
+
     if (_lock) {
         IOLockLock(_lock);
-        if (_notifyPort != MACH_PORT_NULL) {
-            IOUserClient::releaseNotificationPort(_notifyPort);
-            _notifyPort = MACH_PORT_NULL;
-        }
-        IOSharedDataQueue *queue = _dataQueue;
+        _closing = true;
+        driver = _driver;
+        _driver = nullptr;
+        port = _notifyPort;
+        _notifyPort = MACH_PORT_NULL;
+        queue = _dataQueue;
         _dataQueue = nullptr;
         IOLockUnlock(_lock);
-        if (queue) {
-            queue->release();
-        }
         IOLockFree(_lock);
         _lock = nullptr;
     } else {
-        if (_dataQueue) {
-            _dataQueue->release();
-            _dataQueue = nullptr;
-        }
+        _closing = true;
+        driver = _driver;
+        _driver = nullptr;
+        port = _notifyPort;
         _notifyPort = MACH_PORT_NULL;
+        queue = _dataQueue;
+        _dataQueue = nullptr;
+    }
+    if (driver) {
+        driver->clearUserClient(this);
+        driver->release();
+    }
+    if (port != MACH_PORT_NULL) {
+        IOUserClient::releaseNotificationPort(port);
+    }
+    if (queue) {
+        queue->release();
     }
     _privileged = false;
     IOUserClient::free();
@@ -128,11 +167,24 @@ void AsusWMIUserClient::free()
 
 IOReturn AsusWMIUserClient::clientClose()
 {
-    if (_driver) {
-        _driver->clearUserClient(this);
+    AsusWMI *driver = nullptr;
+    if (_lock) {
+        IOLockLock(_lock);
+        _closing = true;
+        driver = _driver;
         _driver = nullptr;
+        _privileged = false;
+        IOLockUnlock(_lock);
+    } else {
+        _closing = true;
+        driver = _driver;
+        _driver = nullptr;
+        _privileged = false;
     }
-    _privileged = false;
+    if (driver) {
+        driver->clearUserClient(this);
+        driver->release();
+    }
     return kIOReturnSuccess;
 }
 
@@ -144,10 +196,24 @@ IOReturn AsusWMIUserClient::externalMethod(UInt32 selector,
     (void)dispatch;
     (void)target;
     (void)reference;
+    clearScalarOutput(arguments);
     if (!arguments) {
         return kIOReturnBadArgument;
     }
-    if (!_privileged) {
+    if (!_lock) {
+        return kIOReturnNotReady;
+    }
+    if (isInactive()) {
+        return kIOReturnNotReady;
+    }
+    IOLockLock(_lock);
+    bool closing = _closing;
+    bool privileged = _privileged;
+    IOLockUnlock(_lock);
+    if (closing) {
+        return kIOReturnNotReady;
+    }
+    if (!privileged) {
         return kIOReturnNotPrivileged;
     }
     if (selector >= kAsusWMIMethodCount) {
@@ -167,6 +233,10 @@ IOReturn AsusWMIUserClient::registerNotificationPort(mach_port_t port,
         return kIOReturnUnsupported;
     }
     IOLockLock(_lock);
+    if (_closing) {
+        IOLockUnlock(_lock);
+        return kIOReturnNotReady;
+    }
     if (_notifyPort != MACH_PORT_NULL && _notifyPort != port) {
         IOUserClient::releaseNotificationPort(_notifyPort);
     }
@@ -189,7 +259,7 @@ IOReturn AsusWMIUserClient::clientMemoryForType(UInt32 type,
         return kIOReturnUnsupported;
     }
     IOLockLock(_lock);
-    if (!_dataQueue) {
+    if (_closing || !_dataQueue) {
         IOLockUnlock(_lock);
         return kIOReturnUnsupported;
     }
@@ -204,7 +274,12 @@ void AsusWMIUserClient::pushHotkeyEvent(uint32_t code)
     if (!_lock) {
         return;
     }
+    IOSharedDataQueue *queue = nullptr;
     IOLockLock(_lock);
+    if (_closing) {
+        IOLockUnlock(_lock);
+        return;
+    }
     uint32_t next = (_head + 1) % kQueueSize;
     if (next != _tail) {
         _queue[_head] = code;
@@ -213,10 +288,16 @@ void AsusWMIUserClient::pushHotkeyEvent(uint32_t code)
         _dropped++;
     }
     if (_dataQueue) {
-        /* Enqueue wakes the registered notification port. */
-        _dataQueue->enqueue(&code, (UInt32)sizeof(code));
+        queue = _dataQueue;
+        queue->retain();
     }
     IOLockUnlock(_lock);
+
+    /* Enqueue outside the client lock: it may wake a Mach notification port. */
+    if (queue) {
+        queue->enqueue(&code, (UInt32)sizeof(code));
+        queue->release();
+    }
 }
 
 IOReturn AsusWMIUserClient::popHotkeyEvent(uint32_t *out_code)
@@ -225,6 +306,10 @@ IOReturn AsusWMIUserClient::popHotkeyEvent(uint32_t *out_code)
         return kIOReturnNotReady;
     }
     IOLockLock(_lock);
+    if (_closing) {
+        IOLockUnlock(_lock);
+        return kIOReturnNotReady;
+    }
     if (_head == _tail) {
         IOLockUnlock(_lock);
         return kIOReturnTimeout;
@@ -236,12 +321,28 @@ IOReturn AsusWMIUserClient::popHotkeyEvent(uint32_t *out_code)
     return kIOReturnSuccess;
 }
 
+AsusWMI *AsusWMIUserClient::retainDriver(AsusWMIUserClient *uc)
+{
+    if (!uc || !uc->_lock) {
+        return nullptr;
+    }
+    AsusWMI *driver = nullptr;
+    IOLockLock(uc->_lock);
+    if (!uc->_closing && uc->_driver) {
+        driver = uc->_driver;
+        driver->retain();
+    }
+    IOLockUnlock(uc->_lock);
+    return driver;
+}
+
 IOReturn AsusWMIUserClient::methodGetStatus(OSObject *target, void *reference,
                                             IOExternalMethodArguments *arguments)
 {
     (void)reference;
+    clearScalarOutput(arguments);
     AsusWMIUserClient *uc = OSDynamicCast(AsusWMIUserClient, target);
-    if (!uc || !uc->_driver) {
+    if (!uc) {
         return kIOReturnNotReady;
     }
     if (!arguments || arguments->scalarInputCount != 1 ||
@@ -249,9 +350,14 @@ IOReturn AsusWMIUserClient::methodGetStatus(OSObject *target, void *reference,
         !arguments->scalarInput || !arguments->scalarOutput) {
         return kIOReturnBadArgument;
     }
+    AsusWMI *driver = retainDriver(uc);
+    if (!driver) {
+        return kIOReturnNotReady;
+    }
     uint32_t devId = (uint32_t)arguments->scalarInput[0];
     uint32_t status = 0;
-    IOReturn ret = uc->_driver->getStatus(devId, &status);
+    IOReturn ret = driver->getStatus(devId, &status);
+    driver->release();
     if (ret == kIOReturnSuccess) {
         arguments->scalarOutput[0] = status;
     }
@@ -262,8 +368,9 @@ IOReturn AsusWMIUserClient::methodSetChargeLimit(OSObject *target, void *referen
                                                  IOExternalMethodArguments *arguments)
 {
     (void)reference;
+    clearScalarOutput(arguments);
     AsusWMIUserClient *uc = OSDynamicCast(AsusWMIUserClient, target);
-    if (!uc || !uc->_driver) {
+    if (!uc) {
         return kIOReturnNotReady;
     }
     if (!arguments || arguments->scalarInputCount != 1 ||
@@ -276,13 +383,20 @@ IOReturn AsusWMIUserClient::methodSetChargeLimit(OSObject *target, void *referen
     if (!asus_wmi_charge_limit_valid(limit)) {
         return kIOReturnBadArgument;
     }
-    return uc->_driver->setChargeLimit(limit);
+    AsusWMI *driver = retainDriver(uc);
+    if (!driver) {
+        return kIOReturnNotReady;
+    }
+    IOReturn ret = driver->setChargeLimit(limit);
+    driver->release();
+    return ret;
 }
 
 IOReturn AsusWMIUserClient::methodPopHotkeyEvent(OSObject *target, void *reference,
                                                  IOExternalMethodArguments *arguments)
 {
     (void)reference;
+    clearScalarOutput(arguments);
     AsusWMIUserClient *uc = OSDynamicCast(AsusWMIUserClient, target);
     if (!uc) {
         return kIOReturnNotReady;
@@ -303,16 +417,22 @@ IOReturn AsusWMIUserClient::methodProfileGet(OSObject *target, void *reference,
                                              IOExternalMethodArguments *arguments)
 {
     (void)reference;
+    clearScalarOutput(arguments);
     AsusWMIUserClient *uc = OSDynamicCast(AsusWMIUserClient, target);
-    if (!uc || !uc->_driver) {
+    if (!uc) {
         return kIOReturnNotReady;
     }
     if (!arguments || arguments->scalarInputCount != 0 ||
         arguments->scalarOutputCount != 1 || !arguments->scalarOutput) {
         return kIOReturnBadArgument;
     }
+    AsusWMI *driver = retainDriver(uc);
+    if (!driver) {
+        return kIOReturnNotReady;
+    }
     uint32_t profile = 0;
-    IOReturn ret = uc->_driver->profileGet(&profile);
+    IOReturn ret = driver->profileGet(&profile);
+    driver->release();
     if (ret == kIOReturnSuccess) {
         arguments->scalarOutput[0] = profile;
     }
@@ -323,8 +443,9 @@ IOReturn AsusWMIUserClient::methodProfileSet(OSObject *target, void *reference,
                                              IOExternalMethodArguments *arguments)
 {
     (void)reference;
+    clearScalarOutput(arguments);
     AsusWMIUserClient *uc = OSDynamicCast(AsusWMIUserClient, target);
-    if (!uc || !uc->_driver) {
+    if (!uc) {
         return kIOReturnNotReady;
     }
     if (!arguments || arguments->scalarInputCount != 1 ||
@@ -335,15 +456,22 @@ IOReturn AsusWMIUserClient::methodProfileSet(OSObject *target, void *reference,
     if (!asus_wmi_profile_valid(profile)) {
         return kIOReturnBadArgument;
     }
-    return uc->_driver->profileSet(profile);
+    AsusWMI *driver = retainDriver(uc);
+    if (!driver) {
+        return kIOReturnNotReady;
+    }
+    IOReturn ret = driver->profileSet(profile);
+    driver->release();
+    return ret;
 }
 
 IOReturn AsusWMIUserClient::methodSetKbdBacklight(OSObject *target, void *reference,
                                                   IOExternalMethodArguments *arguments)
 {
     (void)reference;
+    clearScalarOutput(arguments);
     AsusWMIUserClient *uc = OSDynamicCast(AsusWMIUserClient, target);
-    if (!uc || !uc->_driver) {
+    if (!uc) {
         return kIOReturnNotReady;
     }
     if (!arguments || arguments->scalarInputCount != 1 ||
@@ -354,15 +482,22 @@ IOReturn AsusWMIUserClient::methodSetKbdBacklight(OSObject *target, void *refere
     if (!asus_wmi_value_valid_for_dev(ASUS_WMI_DEVID_KBD_BACKLIGHT, level)) {
         return kIOReturnBadArgument;
     }
-    return uc->_driver->setKbdBacklight(level);
+    AsusWMI *driver = retainDriver(uc);
+    if (!driver) {
+        return kIOReturnNotReady;
+    }
+    IOReturn ret = driver->setKbdBacklight(level);
+    driver->release();
+    return ret;
 }
 
 IOReturn AsusWMIUserClient::methodSetDev(OSObject *target, void *reference,
                                          IOExternalMethodArguments *arguments)
 {
     (void)reference;
+    clearScalarOutput(arguments);
     AsusWMIUserClient *uc = OSDynamicCast(AsusWMIUserClient, target);
-    if (!uc || !uc->_driver) {
+    if (!uc) {
         return kIOReturnNotReady;
     }
     if (!arguments || arguments->scalarInputCount != 2 ||
@@ -375,15 +510,22 @@ IOReturn AsusWMIUserClient::methodSetDev(OSObject *target, void *reference,
         !asus_wmi_value_valid_for_dev(devId, value)) {
         return kIOReturnBadArgument;
     }
-    return uc->_driver->setDev(devId, value);
+    AsusWMI *driver = retainDriver(uc);
+    if (!driver) {
+        return kIOReturnNotReady;
+    }
+    IOReturn ret = driver->setDev(devId, value);
+    driver->release();
+    return ret;
 }
 
 IOReturn AsusWMIUserClient::methodSensorsRead(OSObject *target, void *reference,
                                               IOExternalMethodArguments *arguments)
 {
     (void)reference;
+    clearScalarOutput(arguments);
     AsusWMIUserClient *uc = OSDynamicCast(AsusWMIUserClient, target);
-    if (!uc || !uc->_driver) {
+    if (!uc) {
         return kIOReturnNotReady;
     }
     if (!arguments || arguments->scalarInputCount != 1 ||
@@ -392,8 +534,13 @@ IOReturn AsusWMIUserClient::methodSensorsRead(OSObject *target, void *reference,
         return kIOReturnBadArgument;
     }
     uint32_t sensorId = (uint32_t)arguments->scalarInput[0];
+    AsusWMI *driver = retainDriver(uc);
+    if (!driver) {
+        return kIOReturnNotReady;
+    }
     uint32_t value = 0;
-    IOReturn ret = uc->_driver->sensorsRead(sensorId, &value);
+    IOReturn ret = driver->sensorsRead(sensorId, &value);
+    driver->release();
     if (ret == kIOReturnSuccess) {
         arguments->scalarOutput[0] = value;
     }

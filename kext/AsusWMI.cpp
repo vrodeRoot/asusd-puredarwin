@@ -4,13 +4,13 @@
 #include "compat/uacpi.h"
 
 #include <IOKit/IOLib.h>
+#include <IOKit/IOTimerEventSource.h>
+#include <IOKit/IOWorkLoop.h>
 #include <kern/thread.h>
 #include <IOKit/IOKitKeys.h>
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSString.h>
-
-extern "C" kern_return_t thread_terminate(thread_t thread);
 
 #ifndef kIOACPIMessageDeviceNotification
 #define kIOACPIMessageDeviceNotification 0x000000FF
@@ -74,15 +74,23 @@ bool AsusWMI::init(OSDictionary *dictionary)
     _expert = nullptr;
     _acpiNode = nullptr;
     _userClient = nullptr;
-    _lock = nullptr;
+    _lock = IOLockAlloc();
+    _deferredTimer = nullptr;
     _dstsMethodId = ASUS_WMI_METHODID_DSTS;
     _profileDevId = 0;
+    _deferredRetries = 0;
     _profileSupported = false;
+    _stopping = false;
+    if (!_lock) {
+        return false;
+    }
     return true;
 }
 
 void AsusWMI::free()
 {
+    stopDeferredStartTimer();
+    _stopping = true;
     if (_provider) {
         _provider->release();
         _provider = nullptr;
@@ -102,30 +110,30 @@ void AsusWMI::free()
 
 struct AsusWMIUacpiMatch {
     uacpi_namespace_node *preferred;
-    uacpi_namespace_node *fallback;
 };
 
 static bool asus_wmi_uid_equals(uacpi_id_string *id, const char *want)
 {
-    if (!id || !id->value) {
+    if (!id || !id->value || id->size == 0) {
         return false;
     }
-    const char *a = id->value;
-    const char *b = want;
-    while (*a && *b && *a == *b) {
-        a++;
-        b++;
+    /* Never read past the buffer reported by uACPI. */
+    for (uint32_t i = 0; i < id->size; i++) {
+        char a = id->value[i];
+        if (a != want[i]) {
+            return false;
+        }
+        if (a == 0) {
+            return true;
+        }
     }
-    return *a == 0 && *b == 0;
+    return false;
 }
 
 static uacpi_iteration_decision asus_wmi_uacpi_found(
     void *user, uacpi_namespace_node *node, uint32_t)
 {
     AsusWMIUacpiMatch *match = (AsusWMIUacpiMatch *)user;
-    if (!match->fallback) {
-        match->fallback = node;
-    }
 
     uacpi_id_string *uid = nullptr;
     if (uacpi_eval_uid(node, &uid) == 0 && uid) {
@@ -147,9 +155,8 @@ bool AsusWMI::probeACPIDevice(IOService *provider)
         return false;
     }
 
+    /* Strict match: accept only the ASUS WMI _UID (ATK or ASUSWMI). */
     bool match = false;
-
-    /* Prefer the ASUS WMI _UID and accept the documented HID fallback. */
     OSObject *uidObj = nullptr;
     IOReturn uidRet = dev->evaluateObject("_UID", &uidObj);
     if (uidRet == kIOReturnSuccess && uidObj) {
@@ -159,32 +166,34 @@ bool AsusWMI::probeACPIDevice(IOService *provider)
         }
         OSSafeReleaseNULL(uidObj);
     }
-
-    if (!match) {
-        OSObject *hidObj = nullptr;
-        IOReturn hidRet = dev->evaluateObject("_HID", &hidObj);
-        if (hidRet == kIOReturnSuccess && hidObj) {
-            OSString *hid = OSDynamicCast(OSString, hidObj);
-            if (hid && (hid->isEqualTo("PNP0C14") || hid->isEqualTo("ASUS010"))) {
-                match = true;
-            }
-            OSSafeReleaseNULL(hidObj);
-        }
-    }
     return match;
 }
 
 bool AsusWMI::probeUACPI()
 {
     static const char *const hids[] = { "PNP0C14", "ASUS010", nullptr };
-    AsusWMIUacpiMatch match = { nullptr, nullptr };
+    AsusWMIUacpiMatch match = { nullptr };
 
-    if (uacpi_find_devices_at(uacpi_namespace_root(), hids,
+    uacpi_namespace_node *root = uacpi_namespace_root();
+    if (!root) {
+        return false;
+    }
+    if (uacpi_find_devices_at(root, hids,
                               asus_wmi_uacpi_found, &match) != 0) {
         return false;
     }
-    _acpiNode = match.preferred ? match.preferred : match.fallback;
-    return _acpiNode != nullptr;
+    if (match.preferred) {
+        if (_lock) {
+            IOLockLock(_lock);
+        }
+        if (!_stopping) {
+            _acpiNode = match.preferred;
+        }
+        if (_lock) {
+            IOLockUnlock(_lock);
+        }
+    }
+    return match.preferred != nullptr;
 }
 
 IOService *AsusWMI::probe(IOService *provider, SInt32 *score)
@@ -200,13 +209,10 @@ IOService *AsusWMI::probe(IOService *provider, SInt32 *score)
         /*
          * PureDarwin's PDACPIPlatform.kext keeps the ACPI namespace in uACPI
          * and does not publish IOACPIPlatformDevice nodes.  Its probe runs
-         * before the platform expert initializes the namespace, so resolve
-         * the WMI device in start() once the provider has started.
+         * before the platform expert initializes the namespace, so the uACPI
+         * lookup runs in start()/the deferred timer once the provider started.
          */
-        match = probeUACPI();
-        if (!match) {
-            match = true;
-        }
+        match = true;
     }
 
     if (!match) {
@@ -442,31 +448,61 @@ void AsusWMI::logDstsDiagnostics()
     }
 }
 
-static void asus_wmi_deferred_start(void *param, wait_result_t)
+void AsusWMI::timerFired(OSObject *owner, IOTimerEventSource *sender)
 {
-    AsusWMI *self = (AsusWMI *)param;
-    bool ok = false;
+    AsusWMI *self = OSDynamicCast(AsusWMI, owner);
+    if (self) {
+        self->deferredStartTimerFired(sender);
+    }
+}
 
-    for (int i = 0; i < 50; i++) {
-        IOSleep(100);
-        if (self->completeStart()) {
-            ok = true;
-            break;
-        }
+void AsusWMI::stopDeferredStartTimer()
+{
+    IOTimerEventSource *timer = nullptr;
+    if (_lock) {
+        IOLockLock(_lock);
     }
-    if (!ok) {
-        IOLog("AsusWMI: deferred start timed out waiting for ACPI\n");
+    timer = _deferredTimer;
+    _deferredTimer = nullptr;
+    if (_lock) {
+        IOLockUnlock(_lock);
     }
-    self->release();
-    thread_terminate(current_thread());
+    if (!timer) {
+        return;
+    }
+    timer->cancelTimeout();
+    IOWorkLoop *wl = getWorkLoop();
+    if (wl) {
+        wl->removeEventSource(timer);
+    }
+    timer->release();
 }
 
 bool AsusWMI::completeStart()
 {
+    bool stopping = true;
+    if (_lock) {
+        IOLockLock(_lock);
+        stopping = _stopping;
+        IOLockUnlock(_lock);
+    }
+    if (stopping) {
+        return false;
+    }
+
     if (!_provider && !_acpiNode) {
         if (!probeUACPI()) {
             return false;
         }
+    }
+
+    if (_lock) {
+        IOLockLock(_lock);
+        stopping = _stopping;
+        IOLockUnlock(_lock);
+    }
+    if (stopping) {
+        return false;
     }
 
     uint32_t result = 0;
@@ -481,13 +517,65 @@ bool AsusWMI::completeStart()
           _profileSupported ? 1u : 0u, _profileDevId);
     logDstsDiagnostics();
 
+    if (_lock) {
+        IOLockLock(_lock);
+        stopping = _stopping;
+        IOLockUnlock(_lock);
+    }
+    if (stopping) {
+        return false;
+    }
+
     registerService();
     return true;
+}
+
+void AsusWMI::deferredStartTimerFired(IOTimerEventSource *sender)
+{
+    bool stopping = true;
+    if (_lock) {
+        IOLockLock(_lock);
+        stopping = _stopping;
+        IOLockUnlock(_lock);
+    }
+    if (stopping) {
+        if (sender) {
+            sender->cancelTimeout();
+        }
+        return;
+    }
+
+    if (completeStart()) {
+        return;
+    }
+
+    if (_lock) {
+        IOLockLock(_lock);
+        stopping = _stopping;
+        IOLockUnlock(_lock);
+    }
+    if (stopping) {
+        return;
+    }
+    if (_deferredRetries >= 50) {
+        IOLog("AsusWMI: deferred start timed out waiting for ACPI\n");
+        return;
+    }
+    _deferredRetries++;
+
+    if (sender) {
+        sender->setTimeoutMS(100);
+    }
 }
 
 bool AsusWMI::start(IOService *provider)
 {
     if (!IOService::start(provider)) {
+        return false;
+    }
+
+    if (!_lock) {
+        IOService::stop(provider);
         return false;
     }
 
@@ -504,42 +592,50 @@ bool AsusWMI::start(IOService *provider)
         return false;
     }
 
+    IOLockLock(_lock);
+    _stopping = false;
     _userClient = nullptr;
-    _lock = IOLockAlloc();
-    if (!_lock) {
-        if (_provider) {
-            _provider->release();
-            _provider = nullptr;
-        }
-        if (_expert) {
-            _expert->release();
-            _expert = nullptr;
-        }
-        IOService::stop(provider);
-        return false;
-    }
+    _acpiNode = nullptr;
+    _profileSupported = false;
+    _profileDevId = 0;
+    _deferredRetries = 0;
+    IOLockUnlock(_lock);
 
-    if (!_provider && !_acpiNode) {
+    if (!_provider) {
         /*
          * PureDarwin's PDACPIPlatformExpert registers itself before it loads
-         * ACPI tables and initializes the uACPI namespace.  Wait for the
-         * namespace on a kernel thread instead of failing the match.
+         * ACPI tables and initializes the uACPI namespace.  Retry the uACPI
+         * lookup from a timer on the service work loop; stop() cancels the
+         * timer and waits for it through removeEventSource().
          */
-        retain();
-        thread_t thread = THREAD_NULL;
-        kern_return_t kr = kernel_thread_start(asus_wmi_deferred_start,
-                                               this, &thread);
-        if (kr != KERN_SUCCESS) {
-            release();
-            IOLog("AsusWMI: failed to start deferred probe thread\n");
+        IOWorkLoop *wl = getWorkLoop();
+        if (!wl) {
+            IOLog("AsusWMI: no work loop for deferred start\n");
+            if (_provider) { _provider->release(); _provider = nullptr; }
+            if (_expert) { _expert->release(); _expert = nullptr; }
             IOService::stop(provider);
             return false;
         }
-        thread_deallocate(thread);
+        IOTimerEventSource *timer =
+            IOTimerEventSource::timerEventSource(this, &AsusWMI::timerFired);
+        if (!timer || wl->addEventSource(timer) != kIOReturnSuccess) {
+            if (timer) {
+                timer->release();
+            }
+            if (_expert) { _expert->release(); _expert = nullptr; }
+            IOService::stop(provider);
+            return false;
+        }
+        IOLockLock(_lock);
+        _deferredTimer = timer;
+        IOLockUnlock(_lock);
+        timer->setTimeoutMS(100);
         return true;
     }
 
     if (!completeStart()) {
+        if (_provider) { _provider->release(); _provider = nullptr; }
+        if (_expert) { _expert->release(); _expert = nullptr; }
         IOService::stop(provider);
         return false;
     }
@@ -548,6 +644,15 @@ bool AsusWMI::start(IOService *provider)
 
 void AsusWMI::stop(IOService *provider)
 {
+    /* Mark stopping first so an in-flight timer callback cannot register. */
+    if (_lock) {
+        IOLockLock(_lock);
+        _stopping = true;
+        IOLockUnlock(_lock);
+    }
+    /* Cancel the timer; removeEventSource() waits for a running callback. */
+    stopDeferredStartTimer();
+
     IOACPIPlatformDevice *oldProvider = nullptr;
     IOService *oldExpert = nullptr;
     if (_lock) {
@@ -571,15 +676,19 @@ void AsusWMI::stop(IOService *provider)
     IOService::stop(provider);
 }
 
-void AsusWMI::setUserClient(AsusWMIUserClient *uc)
+bool AsusWMI::setUserClient(AsusWMIUserClient *uc)
 {
-    if (_lock) {
-        IOLockLock(_lock);
+    bool ok = false;
+    if (!_lock) {
+        return false;
     }
-    _userClient = uc;
-    if (_lock) {
-        IOLockUnlock(_lock);
+    IOLockLock(_lock);
+    if (!_stopping && (!_userClient || _userClient == uc)) {
+        _userClient = uc;
+        ok = true;
     }
+    IOLockUnlock(_lock);
+    return ok;
 }
 
 void AsusWMI::clearUserClient(AsusWMIUserClient *uc)
@@ -611,6 +720,15 @@ IOReturn AsusWMI::newUserClient(task_t owningTask, void *securityID,
         return kIOReturnNotPrivileged;
     }
 
+    if (_lock) {
+        IOLockLock(_lock);
+        bool busy = _stopping || _userClient != nullptr;
+        IOLockUnlock(_lock);
+        if (busy) {
+            return kIOReturnExclusiveAccess;
+        }
+    }
+
     AsusWMIUserClient *client = new AsusWMIUserClient;
     if (!client) {
         return kIOReturnNoMemory;
@@ -636,30 +754,51 @@ IOReturn AsusWMI::message(UInt32 type, IOService *provider, void *argument)
 {
     if (type == kIOACPIMessageDeviceNotification &&
         (uintptr_t)argument == 0xFF) {
+        void *node = nullptr;
+        IOACPIPlatformDevice *prov = nullptr;
+        AsusWMIUserClient *uc = nullptr;
+
+        /* Snapshot state under the lock; never call ACPI or userspace under it. */
         if (_lock) {
             IOLockLock(_lock);
+            if (!_stopping && _userClient) {
+                node = _acpiNode;
+                if (node) {
+                    uc = _userClient;
+                    uc->retain();
+                } else if (_provider) {
+                    prov = _provider;
+                    prov->retain();
+                    uc = _userClient;
+                    uc->retain();
+                }
+            }
+            IOLockUnlock(_lock);
         }
-        if ((_provider || _acpiNode) && _userClient) {
+
+        if (uc) {
             UInt32 eventCode = 0;
             bool ok = false;
-            if (_acpiNode) {
+            if (node) {
+                uacpi_object_array args = { nullptr, 0 };
                 uacpi_u64 raw = 0;
-                if (uacpi_eval_integer((uacpi_namespace_node *)_acpiNode,
-                                       "IANE", nullptr, &raw) == 0) {
+                if (uacpi_eval_integer((uacpi_namespace_node *)node,
+                                       "IANE", &args, &raw) == 0) {
                     eventCode = (UInt32)raw;
                     ok = true;
                 }
-            } else if (_provider) {
-                IOReturn ret = _provider->evaluateInteger("IANE", &eventCode);
+            } else if (prov) {
+                IOReturn ret = prov->evaluateInteger("IANE", &eventCode);
                 ok = (ret == kIOReturnSuccess);
             }
             if (ok) {
                 IOLog("AsusWMI: hotkey event=0x%x\n", (unsigned int)eventCode);
-                _userClient->pushHotkeyEvent((uint32_t)eventCode);
+                uc->pushHotkeyEvent((uint32_t)eventCode);
             }
+            uc->release();
         }
-        if (_lock) {
-            IOLockUnlock(_lock);
+        if (prov) {
+            prov->release();
         }
     }
     return IOService::message(type, provider, argument);

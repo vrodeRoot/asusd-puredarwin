@@ -14,7 +14,8 @@ exposes one `IOService` (`AsusWMI`) and one `IOUserClient`
   platform expert and resolves `WMNB`/`IANE` through the uACPI symbols exported
   by `PDACPIPlatform.kext`.
 - `PDACPIPlatformExpert` registers itself before loading ACPI tables. The
-  driver therefore waits on a kernel thread for the namespace, then runs
+  driver therefore retries from an `IOTimerEventSource` on its work loop until
+  the namespace is ready, then runs
   `INIT`, detects `DSTS`/`DCTS`, detects profile support, and publishes the
   service. It never panics when the device is absent; it logs a timeout and
   stays unpublished, so userspace falls back to mock.
