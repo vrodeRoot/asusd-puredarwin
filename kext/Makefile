@@ -25,8 +25,12 @@ KERNEL_INCLUDE := /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/System/Lib
 endif
 endif
 
+ifneq ($(MAKECMDGOALS),test)
+ifneq ($(MAKECMDGOALS),clean)
 ifeq ($(KERNEL_INCLUDE),)
 $(error Set KERNEL_INCLUDE to Kernel.framework/Headers or MacKernelSDK/Headers)
+endif
+endif
 endif
 
 CXXFLAGS    := -arch $(ARCH) -target x86_64-apple-darwin \

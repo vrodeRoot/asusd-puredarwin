@@ -45,6 +45,24 @@ jobs:
           cargo --version
       - name: Build workspace
         run: cargo build --workspace --all-targets --locked
+      - name: Test workspace
+        run: cargo test --workspace --lib --locked
+  kext:
+    name: Build and check AsusWMI.kext
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+              ca-certificates git clang llvm lld python3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch MacKernelSDK
+        run: git clone --depth 1 https://github.com/acidanthera/MacKernelSDK MacKernelSDK
+      - name: Build kext
+        run: make -C kext KERNEL_INCLUDE="$PWD/MacKernelSDK/Headers" bundle check test
   audit:
     name: cargo audit (Debian 13 / rustc 1.93)
     runs-on: ubuntu-latest

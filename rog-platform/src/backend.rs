@@ -7,7 +7,9 @@
 
 use std::sync::Arc;
 
-use log::{info, warn};
+#[cfg(target_os = "macos")]
+use log::info;
+use log::warn;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{PlatformError, Result};
@@ -531,9 +533,9 @@ pub mod linux {
     }
 }
 
-#[cfg(target_os = "macos")]
 pub mod darwin {
     use super::*;
+    #[cfg(target_os = "macos")]
     use std::sync::Mutex;
 
     const DEV_GPU_MUX: u32 = 0x0009_0016;
@@ -541,6 +543,21 @@ pub mod darwin {
     const DEV_DGPU: u32 = 0x0009_0020;
     const DEV_EGPU_CONNECTED: u32 = 0x0009_0018;
 
+    /// Transport used by `DarwinBackend`; real implementation is `WmiClient`
+    /// on macOS, tests substitute an in-memory mock.
+    pub trait WmiTransport: Send + Sync {
+        fn get_status(&self, dev_id: u32) -> Result<u32>;
+        fn set_charge_limit(&self, limit: u8) -> Result<()>;
+        fn pop_hotkey_event(&self) -> Result<u32>;
+        fn profile_get(&self) -> Result<u32>;
+        fn profile_set(&self, profile: u8) -> Result<()>;
+        fn sensors_read(&self, sensor_id: u32) -> Result<u32>;
+        fn set_kbd_backlight(&self, level: u8) -> Result<()>;
+        fn set_dev(&self, dev_id: u32, value: u32) -> Result<()>;
+        fn hotkey_wait(&self, timeout_ms: u32) -> Option<u32>;
+    }
+
+    #[cfg(target_os = "macos")]
     mod ffi {
         use std::ffi::c_void;
 
@@ -613,27 +630,39 @@ pub mod darwin {
         }
     }
 
+    #[cfg(target_os = "macos")]
     const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+    #[cfg(target_os = "macos")]
     const K_CF_NUMBER_SINT32_TYPE: i32 = 3;
+    #[cfg(target_os = "macos")]
     const K_CF_NUMBER_SINT64_TYPE: i32 = 4;
+    #[cfg(target_os = "macos")]
     const K_IO_SERVICE_PLANE: &[u8] = b"IOService\0";
+    #[cfg(target_os = "macos")]
     const K_REGISTRY_OPTIONS: u32 = 3;
+    #[cfg(target_os = "macos")]
     const MACH_PORT_RIGHT_RECEIVE: u32 = 1;
+    #[cfg(target_os = "macos")]
     const MACH_RCV_MSG: u32 = 0x0000_0002;
+    #[cfg(target_os = "macos")]
     const MACH_RCV_TIMEOUT: u32 = 0x0000_0100;
+    #[cfg(target_os = "macos")]
     const K_IO_MAP_ANYWHERE: u32 = 0x0000_0001;
 
+    #[cfg(target_os = "macos")]
     struct HotkeyQueue {
         addr: usize,
         port: u32,
     }
 
     /// Minimal client for the optional `AsusWMI` IOKit service (kext).
+    #[cfg(target_os = "macos")]
     pub struct WmiClient {
         conn: u32,
         hotkey: Mutex<Option<HotkeyQueue>>,
     }
 
+    #[cfg(target_os = "macos")]
     impl WmiClient {
         pub fn open() -> Option<Self> {
             // SAFETY: IOServiceMatching returns a retained dictionary or null.
@@ -860,6 +889,7 @@ pub mod darwin {
         }
     }
 
+    #[cfg(target_os = "macos")]
     impl Drop for WmiClient {
         fn drop(&mut self) {
             // SAFETY: closes a connection previously opened by IOServiceOpen.
@@ -878,9 +908,40 @@ pub mod darwin {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    impl WmiTransport for WmiClient {
+        fn get_status(&self, dev_id: u32) -> Result<u32> {
+            WmiClient::get_status(self, dev_id)
+        }
+        fn set_charge_limit(&self, limit: u8) -> Result<()> {
+            WmiClient::set_charge_limit(self, limit)
+        }
+        fn pop_hotkey_event(&self) -> Result<u32> {
+            WmiClient::pop_hotkey_event(self)
+        }
+        fn profile_get(&self) -> Result<u32> {
+            WmiClient::profile_get(self)
+        }
+        fn profile_set(&self, profile: u8) -> Result<()> {
+            WmiClient::profile_set(self, profile)
+        }
+        fn sensors_read(&self, sensor_id: u32) -> Result<u32> {
+            WmiClient::sensors_read(self, sensor_id)
+        }
+        fn set_kbd_backlight(&self, level: u8) -> Result<()> {
+            WmiClient::set_kbd_backlight(self, level)
+        }
+        fn set_dev(&self, dev_id: u32, value: u32) -> Result<()> {
+            WmiClient::set_dev(self, dev_id, value)
+        }
+        fn hotkey_wait(&self, timeout_ms: u32) -> Option<u32> {
+            WmiClient::hotkey_wait(self, timeout_ms)
+        }
+    }
+
     /// Darwin/XNU backend: AsusWMI kext when present, mock state otherwise.
     pub struct DarwinBackend {
-        wmi: Option<WmiClient>,
+        wmi: Option<Box<dyn WmiTransport>>,
         mock: FileMockBackend,
     }
 
@@ -904,13 +965,25 @@ pub mod darwin {
 
     impl DarwinBackend {
         pub fn new() -> Self {
-            let wmi = WmiClient::open();
+            #[cfg(target_os = "macos")]
+            let wmi = WmiClient::open().map(|c| Box::new(c) as Box<dyn WmiTransport>);
+            #[cfg(not(target_os = "macos"))]
+            let wmi: Option<Box<dyn WmiTransport>> = None;
             if wmi.is_none() {
                 warn!(
                     "AsusWMI kext not available; using mock backend for profiles/charge limit"
                 );
             }
             Self { wmi, mock: FileMockBackend::new() }
+        }
+
+        /// Build a backend with a supplied transport (used by unit tests).
+        #[cfg(test)]
+        pub fn with_wmi(
+            wmi: Option<Box<dyn WmiTransport>>,
+            mock: FileMockBackend,
+        ) -> Self {
+            Self { wmi, mock }
         }
 
         /// DevID and range for a Darwin firmware attribute exposed as armoury.
@@ -924,7 +997,7 @@ pub mod darwin {
             }
         }
 
-        fn wmi_read_dev(wmi: &WmiClient, primary: u32, fallback: Option<u32>) -> Result<u32> {
+        fn wmi_read_dev(wmi: &dyn WmiTransport, primary: u32, fallback: Option<u32>) -> Result<u32> {
             match wmi.get_status(primary) {
                 Ok(v) => Ok(v),
                 Err(first) => match fallback {
@@ -935,7 +1008,7 @@ pub mod darwin {
         }
 
         fn wmi_write_dev(
-            wmi: &WmiClient,
+            wmi: &dyn WmiTransport,
             primary: u32,
             fallback: Option<u32>,
             value: u32,
@@ -1067,8 +1140,8 @@ pub mod darwin {
 
         fn gpu_mux_get(&self) -> Result<u8> {
             if let Some(wmi) = &self.wmi {
-                let dgpu = Self::wmi_read_dev(wmi, DEV_DGPU, None).ok();
-                let mux = Self::wmi_read_dev(wmi, DEV_GPU_MUX, Some(DEV_GPU_MUX_VIVO)).ok();
+                let dgpu = Self::wmi_read_dev(wmi.as_ref(), DEV_DGPU, None).ok();
+                let mux = Self::wmi_read_dev(wmi.as_ref(), DEV_GPU_MUX, Some(DEV_GPU_MUX_VIVO)).ok();
                 if let (Some(dgpu), Some(mux)) = (dgpu, mux) {
                     return Ok(gpu_mode_from_attrs(dgpu as u8, mux as u8));
                 }
@@ -1083,9 +1156,9 @@ pub mod darwin {
         fn gpu_mux_set(&self, mode: u8) -> Result<()> {
             let (dgpu, mux) = gpu_mode_to_attrs(mode)?;
             if let Some(wmi) = &self.wmi {
-                let dgpu_res = Self::wmi_write_dev(wmi, DEV_DGPU, None, dgpu as u32);
+                let dgpu_res = Self::wmi_write_dev(wmi.as_ref(), DEV_DGPU, None, dgpu as u32);
                 let mux_res =
-                    Self::wmi_write_dev(wmi, DEV_GPU_MUX, Some(DEV_GPU_MUX_VIVO), mux as u32);
+                    Self::wmi_write_dev(wmi.as_ref(), DEV_GPU_MUX, Some(DEV_GPU_MUX_VIVO), mux as u32);
                 match (dgpu_res, mux_res) {
                     (Ok(()), Ok(())) => {
                         let _ = self.mock.gpu_mux_set(mode);
@@ -1104,7 +1177,7 @@ pub mod darwin {
                 return Ok(None);
             };
             if let Some(wmi) = &self.wmi
-                && let Ok(v) = Self::wmi_read_dev(wmi, primary, fallback)
+                && let Ok(v) = Self::wmi_read_dev(wmi.as_ref(), primary, fallback)
                 && (name == "egpu_connected" || v <= 1)
             {
                 return Ok(Some(v as i32));
@@ -1128,7 +1201,7 @@ pub mod darwin {
             })?;
             validate_bit(name, v)?;
             if let Some(wmi) = &self.wmi {
-                match Self::wmi_write_dev(wmi, primary, fallback, v as u32) {
+                match Self::wmi_write_dev(wmi.as_ref(), primary, fallback, v as u32) {
                     Ok(()) => {
                         let _ = self.mock.firmware_attr_set(name, value);
                         return Ok(());
@@ -1213,6 +1286,7 @@ pub mod darwin {
         external: bool,
     }
 
+    #[cfg(target_os = "macos")]
     unsafe fn cf_prop(service: u32, key: &[u8]) -> *const std::ffi::c_void {
         // SAFETY: key is NUL-terminated; returned property is retained.
         unsafe {
@@ -1236,6 +1310,7 @@ pub mod darwin {
         }
     }
 
+    #[cfg(target_os = "macos")]
     unsafe fn read_prop_bool(service: u32, key: &[u8]) -> Option<bool> {
         // SAFETY: property is checked before reading and released.
         unsafe {
@@ -1249,6 +1324,7 @@ pub mod darwin {
         }
     }
 
+    #[cfg(target_os = "macos")]
     unsafe fn read_prop_u64(service: u32, key: &[u8], number_type: i32) -> Option<u64> {
         // SAFETY: property is checked before reading and released.
         unsafe {
@@ -1273,6 +1349,7 @@ pub mod darwin {
 
     /// Find a published power source. macOS uses AppleSmartBattery;
     /// PureDarwin publishes PDACPIBattery as an IOPMPowerSource subclass.
+    #[cfg(target_os = "macos")]
     fn power_source_service() -> u32 {
         let classes: [&[u8]; 3] = [
             b"AppleSmartBattery\0",
@@ -1297,6 +1374,7 @@ pub mod darwin {
 
     /// Read battery properties directly through the IORegistry API.
     /// Returns `None` when no power source service exists.
+    #[cfg(target_os = "macos")]
     fn smart_battery_props() -> Option<BatteryProps> {
         // SAFETY: every CF/IOKit object is checked and released.
         unsafe {
@@ -1332,6 +1410,11 @@ pub mod darwin {
             ffi::IOObjectRelease(service);
             Some(props)
         }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn smart_battery_props() -> Option<BatteryProps> {
+        None
     }
 
     fn battery_status_from(props: &BatteryProps) -> String {
@@ -1425,7 +1508,7 @@ pub mod darwin {
         Some((true, status))
     }
 
-    fn parse_ioreg_u64(text: &str, key: &str) -> Option<u64> {
+    pub(crate) fn parse_ioreg_u64(text: &str, key: &str) -> Option<u64> {
         for line in text.lines() {
             if line.contains(key) {
                 if let Some((_, rhs)) = line.split_once('=') {
@@ -1512,7 +1595,6 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn parse_ioreg_power_fields() {
         let sample = r#"
@@ -1522,7 +1604,165 @@ mod tests {
             "IsCharging" = Yes
             "ExternalConnected" = Yes
         "#;
-        assert_eq!(parse_ioreg_u64(sample, "CurrentCapacity"), Some(40));
-        assert_eq!(parse_ioreg_u64(sample, "MaxCapacity"), Some(80));
+        assert_eq!(super::darwin::parse_ioreg_u64(sample, "CurrentCapacity"), Some(40));
+        assert_eq!(super::darwin::parse_ioreg_u64(sample, "MaxCapacity"), Some(80));
+    }
+
+    mod darwin_mock {
+        use super::super::*;
+        use crate::backend::darwin::{DarwinBackend, WmiTransport};
+        use crate::platform::PlatformProfile;
+        use std::collections::{HashMap, VecDeque};
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Default)]
+        struct MockState {
+            statuses: HashMap<u32, u32>,
+            sensors: HashMap<u32, u32>,
+            hotkeys: VecDeque<u32>,
+            fail_sensors: bool,
+            fail_all: bool,
+            kbd_writes: Vec<u8>,
+            dev_writes: Vec<(u32, u32)>,
+        }
+
+        #[derive(Clone, Default)]
+        struct MockWmi(Arc<Mutex<MockState>>);
+
+        impl MockWmi {
+            fn new() -> Self {
+                Self::default()
+            }
+
+            fn state(&self) -> std::sync::MutexGuard<'_, MockState> {
+                self.0.lock().unwrap()
+            }
+        }
+
+        impl WmiTransport for MockWmi {
+            fn get_status(&self, dev_id: u32) -> Result<u32> {
+                let s = self.state();
+                if s.fail_all {
+                    return Err(PlatformError::Backend("mock failure".into()));
+                }
+                s.statuses.get(&dev_id).copied().ok_or_else(|| {
+                    PlatformError::Backend(format!("status 0x{dev_id:06x} unavailable"))
+                })
+            }
+
+            fn set_charge_limit(&self, limit: u8) -> Result<()> {
+                validate_charge_limit(limit)
+            }
+
+            fn pop_hotkey_event(&self) -> Result<u32> {
+                let mut s = self.state();
+                if s.fail_all {
+                    return Err(PlatformError::Backend("mock failure".into()));
+                }
+                Ok(s.hotkeys.pop_front().unwrap_or(0))
+            }
+
+            fn profile_get(&self) -> Result<u32> {
+                if self.state().fail_all {
+                    return Err(PlatformError::Backend("mock failure".into()));
+                }
+                Ok(0)
+            }
+
+            fn profile_set(&self, profile: u8) -> Result<()> {
+                if profile >= 3 {
+                    return Err(PlatformError::Backend("bad profile".into()));
+                }
+                Ok(())
+            }
+
+            fn sensors_read(&self, sensor_id: u32) -> Result<u32> {
+                let s = self.state();
+                if s.fail_all || s.fail_sensors {
+                    return Err(PlatformError::Backend("sensor failure".into()));
+                }
+                s.sensors.get(&sensor_id).copied().ok_or_else(|| {
+                    PlatformError::Backend(format!("sensor {sensor_id} unavailable"))
+                })
+            }
+
+            fn set_kbd_backlight(&self, level: u8) -> Result<()> {
+                validate_brightness(level)?;
+                self.state().kbd_writes.push(level);
+                Ok(())
+            }
+
+            fn set_dev(&self, dev_id: u32, value: u32) -> Result<()> {
+                self.state().dev_writes.push((dev_id, value));
+                Ok(())
+            }
+
+            fn hotkey_wait(&self, _timeout_ms: u32) -> Option<u32> {
+                None
+            }
+        }
+
+        fn backend(wmi: &MockWmi, name: &str) -> DarwinBackend {
+            let path = std::env::temp_dir().join(format!(
+                "asusd-darwin-mock-{name}-{}.json",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_file(&path);
+            DarwinBackend::with_wmi(
+                Some(Box::new(wmi.clone())),
+                FileMockBackend { path },
+            )
+        }
+
+        #[test]
+        fn darwin_backend_uses_wmi_sensors_and_brightness() {
+            let wmi = MockWmi::new();
+            wmi.state().sensors.insert(0, 52_000);
+            wmi.state().sensors.insert(8, 2);
+            let backend = backend(&wmi, "sensors");
+            assert_eq!(backend.name(), "darwin-asuswmi+mock");
+            assert_eq!(backend.cpu_temp(), Some(52.0));
+            assert_eq!(backend.brightness_get().unwrap(), 2);
+            backend.brightness_set(3).unwrap();
+            assert_eq!(wmi.state().kbd_writes, vec![3]);
+            assert!(backend.brightness_set(4).is_err());
+        }
+
+        #[test]
+        fn darwin_backend_gpu_mux_reads_and_writes_devids() {
+            let wmi = MockWmi::new();
+            wmi.state().statuses.insert(0x0009_0020, 0);
+            wmi.state().statuses.insert(0x0009_0016, 1);
+            let backend = backend(&wmi, "mux");
+            assert_eq!(backend.gpu_mux_get().unwrap(), 0);
+            backend.gpu_mux_set(4).unwrap();
+            assert_eq!(
+                wmi.state().dev_writes,
+                vec![(0x0009_0020, 0), (0x0009_0016, 0)]
+            );
+            wmi.state().dev_writes.clear();
+            wmi.state().statuses.clear();
+            wmi.state().sensors.insert(4, 0);
+            assert_eq!(backend.gpu_mux_get().unwrap(), 4);
+        }
+
+        #[test]
+        fn darwin_backend_pops_hotkeys_and_falls_back_on_errors() {
+            let wmi = MockWmi::new();
+            wmi.state().hotkeys.push_back(0x21);
+            let backend = backend(&wmi, "hotkeys");
+            assert_eq!(backend.hotkey_pop(), Some(0x21));
+            assert_eq!(backend.hotkey_pop(), None);
+
+            wmi.state().fail_sensors = true;
+            wmi.state().sensors.insert(8, 3);
+            assert_eq!(backend.cpu_temp(), None);
+            assert_eq!(backend.brightness_get().unwrap(), 2);
+
+            wmi.state().fail_all = true;
+            assert_eq!(backend.hotkey_pop(), None);
+            assert_eq!(backend.platform_profile_get().unwrap(), PlatformProfile::Balanced);
+            assert_eq!(backend.charge_limit_get().unwrap(), 100);
+        }
     }
 }

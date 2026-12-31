@@ -32,13 +32,19 @@ exposes one `IOService` (`AsusWMI`) and one `IOUserClient`
 Requirements:
 
 - `clang`/`clang++`, `ld64.lld` (LLVM), `llvm-otool`, `llvm-nm`, `python3`;
-- Apple kernel headers, for example a `MacKernelSDK` checkout. The checked
-  `kext/Makefile` uses `KERNEL_INCLUDE ?= /tmp/opencode/MacKernelSDK/Headers`;
-  override it for your SDK location.
+- Apple kernel headers from a `MacKernelSDK` checkout. Clone it once:
+
+```sh
+git clone --depth 1 https://github.com/acidanthera/MacKernelSDK \
+  /tmp/opencode/MacKernelSDK
+```
+
+`kext/Makefile` finds `/tmp/opencode/MacKernelSDK/Headers` automatically;
+for another location pass `KERNEL_INCLUDE=/path/to/MacKernelSDK/Headers`.
 
 ```sh
 cd kext
-make bundle check test
+make KERNEL_INCLUDE=/tmp/opencode/MacKernelSDK/Headers bundle check test
 ```
 
 Artifacts:
@@ -54,7 +60,7 @@ kext/AsusWMI.kext/Contents/MacOS/AsusWMI
 entry points needed by `kc-builder`. Generated files (`*.o`, `test_ids`,
 `AsusWMI.kext/`, `acpi/*.aml`) are git-ignored.
 
-Host-side validation of identifiers and ranges:
+Host-side validation of identifiers and ranges does not need the SDK:
 
 ```sh
 cd kext && make test

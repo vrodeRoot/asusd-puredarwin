@@ -1,4 +1,5 @@
 #![deny(unused_must_use)]
+#![allow(macro_expanded_macro_exports_accessed_by_absolute_paths)]
 /// Configuration loading, saving
 pub mod config;
 

@@ -343,7 +343,7 @@ impl From<&str> for PlatformProfile {
 
 /// CamelCase names of the properties. Intended for use with DBUS
 #[repr(u8)]
-#[cfg_attr(target_os = "linux", derive(Type, PartialEq, PartialOrd))]
+#[cfg_attr(target_os = "linux", derive(Type, PartialOrd))]
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(target_os = "linux", zvariant(signature = "s"))]
 pub enum Properties {
