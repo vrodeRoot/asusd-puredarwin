@@ -9,8 +9,10 @@ Darwin без GUI для `asusd` и `asusctl`.
 > **Статус:** userspace-порт и драйвер `AsusWMI.kext` реализованы и
 > проверены вместе в QEMU PureDarwin с тестовой ACPI SSDT. На реальном
 > ASUS-ноутбуке (Ryzen 7 4800H, Aura HID `0b05:1866`) образ с kext в
-> boot-KC загружается, и подсветка Aura подтверждена рабочей; что проверено,
-> а что ещё нужно проверить — в разделе
+> boot-KC загружается; подтверждены подсветка Aura, яркость подсветки
+> клавиатуры, профили, статус батареи, лимит заряда, температура CPU,
+> обороты вентиляторов и чтение режима GPU. Запись режима GPU нужно
+> перепроверить после исправления таймаута IPC; см.
 > [Проверка на реальном железе](#проверка-на-реальном-железе). Динамическая
 > загрузка `pdkext load` в минимальном образе блокируется ядром (`0xdc008004`,
 > нет entitlement), поэтому kext встроен в boot kernel collection; для штатной
@@ -55,25 +57,31 @@ Darwin без GUI для `asusd` и `asusctl`.
 
 ## Проверка на реальном железе
 
-Проверено 2026-12-30 на реальном ASUS-ноутбуке (Ryzen 7 4800H, Aura HID
-`0b05:1866`), загрузка с образа для железа с `AsusWMI.kext` в boot kernel
-collection.
+Проверено 2026-12-30 и 2026-12-31 на реальном ASUS-ноутбуке (Ryzen 7 4800H,
+Aura HID `0b05:1866`), загрузка с образа для железа с `AsusWMI.kext` в boot
+kernel collection.
 
 | Функция | Результат | Примечания |
 | --- | --- | --- |
 | Загрузка + launchd-сервис | Проверено | `org.asuslinux.asusd` запускается, `/var/run/asusd.sock` работает, `asusctl info` отвечает |
 | Подключение `AsusWMI.kext` | Проверено | В `ioreg` есть `AsusWMI` + `AsusWMIUserClient`; ACPI `INIT`/`DSTS` отвечают |
-| Подсветка клавиатуры Aura | Проверено | `asusctl aura effect static -c ff0000` меняет цвет клавиатуры; HID `0b05:1866` найден и записан через `IOHIDLibUserClient` |
-| Яркость подсветки (`asusctl leds`) | Нужно проверить | Команда выполняется, но `leds get` после `leds set high` вернул `0` на этом ноутбуке |
-| Профили (`asusctl profile`) | Нужно проверить | `profile_get` вернул `0xe00002c7` (не поддерживается) на этом ноутбуке; демон перешёл на mock |
-| Датчики (`info`: CPU temp, вентиляторы, MUX) | Нужно проверить | В отчёте значения были `0`; проверить на железе |
-| Батарея / лимит заряда / one-shot | Нужно проверить | В отчёте `Battery status: Emulated`; проверить свойства `AppleSmartBattery` и запись лимита |
+| Подсветка клавиатуры Aura | Проверено | Статический красный/зелёный, breathe и rainbow-cycle меняют цвет клавиатуры; HID `0b05:1866` записан через `IOHIDLibUserClient` |
+| Яркость подсветки (`asusctl leds`) | Проверено | `leds get` изменился с `2` на `3`; `leds set low` и `high` работают через HID-отчёт `5a ba c5 c4 <level>` |
+| Профили (`asusctl profile`) | Проверено | `profile get/set` переключает Quiet, Balanced и Performance через WMI `0x00120075` |
+| Статус батареи и AC | Проверено | `info` показывает `Battery status: Charged (100%)`; батарея найдена через класс `PDACPIBattery` |
+| Лимит заряда | Проверено | `battery limit 80` и `battery limit 100` пишутся через WMI `0x00120057` |
+| Температура CPU | Проверено | `info` показывает 47–62 °C; WMI `0x00120094` есть, запасной `0x00110011` |
+| Обороты вентиляторов | Проверено | `info` показывает средний вентилятор от 0 до 200 и 2400 RPM через WMI `0x00110014`; `0x00110031` отсутствует |
+| Температура GPU | На этом ноутбуке отсутствует | В DSTS для `0x00120097` нет presence-бита, значение не выводится |
+| Чтение режима GPU (`info`, `armoury get`) | Проверено | `info` показывает `Optimus` / MUX `0`; `dgpu_disable = 0` читается из WMI `0x00090020`; DevID MUX отсутствуют, поэтому `gpu_mux_mode` берёт сохранённое значение |
+| Запись режима GPU (`armoury set dgpu_disable`) | Нужно перепроверить | `dgpu_disable 1` оборвался по старому таймауту IPC 10 с; теперь таймаут 60 с, нужно проверить на ноутбуке |
+| `egpu_connected` | Отсутствует | Read-only атрибут без XG Mobile; `armoury list` его скрывает |
 | Hotkeys | Нужно проверить | Push-уведомления включены, нажатия клавиш не проверялись |
-| GPU MUX / запись `armoury` | Нужно проверить | Запись `dgpu_disable` / `gpu_mux_mode` и поведение после ребута не проверялись |
 
 `scripts/hid_diag.sh` собирает диагностический отчёт на ноутбуке в
 `/var/log/asusctl-hid-diag.txt` (HID/USB-устройства, лог `asusd`, проверки
-`leds` и `aura`).
+`leds` и `aura`). `scripts/hw_test.sh` запускает интерактивный тест на железе и
+пишет `/var/log/asusctl-hw-test.txt`.
 
 ## Быстрый старт
 
@@ -114,7 +122,7 @@ export RUST_LOG=info
   `DarwinBackend` обращается к IOKit-сервису `AsusWMI` и переходит на
   `/tmp/asusd-mock.json`, если сервис или ACPI-методы недоступны.
 - **Драйвер ядра.** `kext/AsusWMI.kext` реализует whitelisted WMI-транспорт
-  через ACPI (`WMNB`/`IANE`) и скалярные селекторы `IOUserClient` `0..=5`.
+  через ACPI (`WMNB`/`IANE`) и скалярные селекторы `IOUserClient` `0..=7`.
   В PureDarwin используется uACPI API из `PDACPIPlatform.kext`. См.
   [docs/PUREDARWIN_KEXT.md](docs/PUREDARWIN_KEXT.md).
 - **IOKit HID.** `rog-platform::hid_raw` использует `IOHIDDevice` для ASUS
@@ -139,28 +147,39 @@ Whitelisted-управление на Darwin:
 - **Лимит зарядки батареи:** WMI DevID `0x00120057`, диапазон `40..=100`.
 - **Профили платформы:** `Quiet`, `Balanced`, `Performance` через DevID
   `0x00120075` / `0x00110019`, когда их предоставляет kext; иначе mock.
-- **Датчики:** read-only температура, обороты вентиляторов и MUX/dGPU/яркость
-  через selector `5`; записи управления вентиляторами нет.
-- **Статус батареи и AC:** прямое чтение через IORegistry API
-  (`AppleSmartBattery`) с fallback на `ioreg` и mock.
+- **Датчики:** read-only selector `5` возвращает температуру CPU (WMI
+  `0x00120094`, запасной `0x00110011`), температуру GPU (`0x00120097`),
+  обороты вентиляторов (`0x00110013`/`0x00110014`) и состояние GPU MUX/DGPU.
+  Каждое чтение требует presence-бит DSTS, поэтому отсутствующие устройства не
+  дают ложных значений. Записи управления вентиляторами нет.
+- **Статус батареи и AC:** прямое чтение через IORegistry для
+  `AppleSmartBattery`, `PDACPIBattery` и `IOPMPowerSource`, с fallback на
+  `ioreg` для тех же классов и mock; фоновый монитор применяет сохранённый
+  профиль AC/батарея при смене питания.
 - **GPU mode / armoury:** `dgpu_disable` (`0x00090020`) и `gpu_mux_mode`
   (`0x00090016`/`0x00090026`) через selector `7` (`SetDev`),
-  `egpu_connected` только для чтения; `asusctl armoury list/get/set`.
-  TDP/PPT и `charge_mode` не выводятся: нет переносимого DevID.
+  `egpu_connected` только для чтения; `asusctl armoury list/get/set`. Если
+  DevID MUX отсутствуют, `gpu_mux_mode` берёт сохранённое значение.
+  TDP/PPT и `charge_mode` не выводятся: нет переносимого DevID. Долгая запись
+  в прошивку может занимать больше 10 секунд; IPC-клиент ждёт ответ до 60 секунд.
 - **One-shot заряд:** ставит лимит 100% и сохраняет прежний лимит в конфиге.
 - **Подсветка Aura:** состояние через IPC и запись через IOKit HID; в QEMU
-  используется mock. На реальном ASUS-ноутбуке с HID `0b05:1866` проверен
-  статический цвет.
-- **Яркость:** selector `6` (WMI) или mock (`0..=3`).
+  используется mock. На реальном ASUS-ноутбуке с HID `0b05:1866` проверены
+  статический красный/зелёный, breathe и rainbow-cycle.
+- **Яркость:** на Aura HID `0b05:1866` демон отправляет feature-отчёт
+  `5a ba c5 c4 <level>` и сохраняет уровень; иначе используется WMI selector
+  `6` (`0..=3`) и mock. `asusctl leds get/set/next/prev` работает через это.
 - **Hotkeys:** kext использует `IOSharedDataQueue` и push-уведомление на
   mach-порт; Rust маппит очередь и при недоступности опрашивает selector `2`.
 
 Явно не реализовано на Darwin: доступ к портам EC, управление вентиляторами
 и кривые вентиляторов, AniMe Matrix, Slash LED bar, SCSI LEDs, XG Mobile
-(явные заглушки с тестом), TDP/PPT-атрибуты. Подсветка Aura на реальном
-железе проверена; яркость подсветки, профили, датчики, батарея IORegistry,
-push-события hotkey и запись GPU MUX ещё требуют проверки на железе; см.
-[Проверка на реальном железе](#проверка-на-реальном-железе) и [TODO.md](TODO.md).
+(явные заглушки с тестом), TDP/PPT-атрибуты. На реальном железе проверены
+подсветка Aura, яркость подсветки клавиатуры, профили, статус батареи и
+лимит заряда, температура CPU, обороты вентиляторов, чтение режима GPU и
+`dgpu_disable`. Запись `dgpu_disable` и push-события hotkey ещё требуют
+проверки на железе; см. [Проверка на реальном железе](#проверка-на-реальном-железе)
+и [TODO.md](TODO.md).
 
 ### Команды `asusctl` на Darwin
 
@@ -172,7 +191,7 @@ push-события hotkey и запись GPU MUX ещё требуют про�
 | `asusctl battery info/limit/oneshot` | Работает | Лимит `40..=100`; one-shot ставит 100% и сохраняет прежний лимит |
 | `asusctl armoury list/get/set` | Работает | `dgpu_disable`, `gpu_mux_mode` (запись), `egpu_connected` (только чтение); для GPU нужен ребут |
 | `asusctl aura effect/next/prev/power` | Работает | На реальном железе проверен `effect static`; mock-fallback без HID |
-| `asusctl brightness` | Работает | Selector `6` (WMI) или mock (`0..=3`); результат на реальном железе нужно проверить |
+| `asusctl brightness` | Работает | Feature-отчёт Aura HID, selector `6` (WMI) или mock; подсветка клавиатуры проверена через `leds` |
 | `asusctl fan-curve`, `anime`, `slash`, `scsi`, `backlight`, `xgmled` | Не поддерживается | Выводит понятное сообщение и завершается без ошибки |
 
 ## Архитектура
@@ -186,7 +205,7 @@ asusd (Darwin daemon)
    |-- PlatformBackend
    |     |-- DarwinBackend ---> AsusWMI.kext / IOKit HID
    |     `-- MockBackend -----> /tmp/asusd-mock.json (fallback)
-   `-- IORegistry AppleSmartBattery (статус батареи/AC)
+   `-- IORegistry AppleSmartBattery / PDACPIBattery (статус батареи/AC)
 ```
 
 | Путь | Назначение |
@@ -304,13 +323,17 @@ launchctl unload -w /Library/LaunchDaemons/org.asuslinux.asusd.plist
   проверяет mock-fallback. Скрипт сам проверяет вывод и возвращает ненулевой
   код при ошибке. Заглушки SDK для кросс-сборки ставятся
   `scripts/setup_darwin_sdk.sh`; сборка образа — `scripts/embed_kext.sh`.
-- Сейчас на Darwin работают: профили, лимит заряда, яркость клавиатуры
-  (`leds`, WMI selector `6`), датчики (температура CPU, вентиляторы, MUX),
-  Aura-отправка через IOKit HID (mock при отсутствии устройства), CPU/RAM
-  метрики, переключение профиля при смене питания и IPC `hotkey_pop`.
-- Не реализовано: armoury/TDP, смена GPU MUX, one-shot заряд, AniMe/Slash/
-  SCSI/XG Mobile, загрузка kext без boot-KC обхода и проверка на реальном
-  железе. Подробности и оставшиеся пункты — в [TODO.md](TODO.md).
+- На Darwin работают: профили, лимит заряда, яркость клавиатуры
+  (`leds`, Aura HID `5a ba c5 c4 <level>` и WMI selector `6`), датчики
+  (температура CPU/GPU при наличии, вентиляторы, MUX), Aura-отправка через
+  IOKit HID (mock при отсутствии устройства), статус батареи/AC, armoury
+  (`dgpu_disable`, `gpu_mux_mode`), one-shot заряд, CPU/RAM метрики,
+  переключение профиля при смене питания и IPC `hotkey_pop`.
+- Не реализовано: TDP/PPT, управление вентиляторами, AniMe/Slash/SCSI/XG
+  Mobile и загрузка kext без boot-KC обхода. На реальном железе проверены
+  Aura, яркость клавиатуры, профили, батарея, заряд, температура CPU,
+  вентиляторы и чтение режима GPU; запись `dgpu_disable` и hotkey ещё нужно
+  проверить. Подробности и оставшиеся пункты — в [TODO.md](TODO.md).
 - Сборка и тесты kext: `cd kext && make bundle check test` проверяют
   `MH_KEXT_BUNDLE`, plist и whitelist/диапазоны DevID.
 - QEMU-стенд встраивает `AsusWMI.kext` в boot kernel collection, загружается с
@@ -336,9 +359,10 @@ launchctl unload -w /Library/LaunchDaemons/org.asuslinux.asusd.plist
 - **Aura не находит устройство:** в QEMU нет ASUS HID-оборудования; задай
   `ASUSD_HID_DRY_RUN=1`, чтобы смотреть отчёты без устройства. На ноутбуке
   запусти `scripts/hid_diag.sh` и проверь `/var/log/asusctl-hid-diag.txt`.
-- **Яркость клавиатуры (`asusctl leds`) не меняется:** на проверенном
-  ноутбуке selector `6` вернул успех, но обратное чтение дало `0`; нужно
-  проверить на железе.
+- **Яркость клавиатуры (`asusctl leds`) не меняется:** на Aura HID
+  `0b05:1866` демон отправляет feature-отчёт `5a ba c5 c4 <level>`. Если
+  уровень не меняется, запусти `scripts/hid_diag.sh` и проверь, что HID-
+  устройство найдено.
 - **Проверка на Linux падает на `libudev`:** установи dev-пакеты `libudev`
   или проверяй только Darwin-target.
 

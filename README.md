@@ -9,11 +9,13 @@ userspace stack for `asusd` and `asusctl`.
 > **Status:** the userspace port and `AsusWMI.kext` IOKit driver are implemented
 > and verified together in QEMU PureDarwin with a test ACPI SSDT. On a real
 > ASUS laptop (Ryzen 7 4800H, Aura HID `0b05:1866`) the boot-KC image loads the
-> kext and Aura keyboard lighting is confirmed working; see
-> [Real hardware verification](#real-hardware-verification) for what is checked
-> and what still needs a check. Dynamic `pdkext load` is blocked in the minimal
-> image (`0xdc008004` entitlement), so the kext is embedded in the boot kernel
-> collection; normal loading still needs signing/entitlement.
+> kext, and Aura lighting, keyboard backlight brightness, platform profiles,
+> battery status, charge limit, CPU temperature, fan RPM and GPU-mode reads are
+> confirmed working. The GPU-mode write needs a recheck after the IPC timeout
+> fix; see [Real hardware verification](#real-hardware-verification). Dynamic
+> `pdkext load` is blocked in the minimal image (`0xdc008004` entitlement), so
+> the kext is embedded in the boot kernel collection; normal loading still
+> needs signing/entitlement.
 
 > [!NOTE]
 > This PureDarwin port and its documentation were written with the help of AI
@@ -54,25 +56,31 @@ userspace stack for `asusd` and `asusctl`.
 
 ## Real hardware verification
 
-Checked on 2026-12-30 on a real ASUS laptop (Ryzen 7 4800H, Aura HID
-`0b05:1866`) booted from the hardware image with `AsusWMI.kext` embedded in the
-boot kernel collection.
+Checked on 2026-12-30 and 2026-12-31 on a real ASUS laptop (Ryzen 7 4800H,
+Aura HID `0b05:1866`) booted from the hardware image with `AsusWMI.kext`
+embedded in the boot kernel collection.
 
 | Feature | Result | Notes |
 | --- | --- | --- |
 | Boot + launchd service | Verified | `org.asuslinux.asusd` starts, `/var/run/asusd.sock` works, `asusctl info` answers |
 | `AsusWMI.kext` bind | Verified | `ioreg` shows `AsusWMI` + `AsusWMIUserClient`; ACPI `INIT`/`DSTS` respond |
-| Aura keyboard lighting | Verified | `asusctl aura effect static -c ff0000` changes the keyboard colour; HID `0b05:1866` is found and written through `IOHIDLibUserClient` |
-| Keyboard backlight brightness (`asusctl leds`) | Needs check | Command runs, but `leds get` returned `0` after `leds set high` on this laptop |
-| Platform profiles (`asusctl profile`) | Needs check | `profile_get` returned `0xe00002c7` (unsupported) on this laptop; the daemon falls back to mock |
-| Sensors (`info`: CPU temp, fans, MUX) | Needs check | Report values were `0`; confirm on hardware |
-| Battery status / charge limit / one-shot | Needs check | Report showed `Battery status: Emulated`; verify `AppleSmartBattery` properties and the charge limit write |
+| Aura keyboard lighting | Verified | Static red/green, breathe and rainbow-cycle change the keyboard; HID `0b05:1866` is written through `IOHIDLibUserClient` |
+| Keyboard backlight brightness (`asusctl leds`) | Verified | `leds get` changed `2` to `3`; `leds set low` and `high` work through HID report `5a ba c5 c4 <level>` |
+| Platform profiles (`asusctl profile`) | Verified | `profile get/set` switches between Quiet, Balanced and Performance through WMI `0x00120075` |
+| Battery status and AC state | Verified | `info` shows `Battery status: Charged (100%)`; battery is found through the `PDACPIBattery` class |
+| Charge limit | Verified | `battery limit 80` and `battery limit 100` write through WMI `0x00120057` |
+| CPU temperature | Verified | `info` shows 47–62 °C; WMI `0x00120094` is present, with `0x00110011` as fallback |
+| Fan RPM | Verified | `info` shows the middle fan changing between 0, 200 and 2400 RPM through WMI `0x00110014`; `0x00110031` is absent |
+| GPU temperature | Not present on this laptop | DSTS for `0x00120097` has no presence bit, so no value is shown |
+| GPU mode read (`info`, `armoury get`) | Verified | `info` shows `Optimus` / MUX `0`; `dgpu_disable = 0` is read from WMI `0x00090020`; MUX DevIDs are absent, so `gpu_mux_mode` uses the saved value |
+| GPU mode write (`armoury set dgpu_disable`) | Needs recheck | `dgpu_disable 1` hit the old 10-second IPC timeout; the timeout is now 60 seconds and needs a check on the laptop |
+| `egpu_connected` | Not present | Read-only attribute is absent without an XG Mobile; `armoury list` hides it |
 | Hotkeys | Needs check | Push notifications are enabled; key events are not tested yet |
-| GPU MUX / `armoury` writes | Needs check | `dgpu_disable` / `gpu_mux_mode` write and reboot behaviour are not tested |
 
 `scripts/hid_diag.sh` collects a diagnostic report on the laptop into
 `/var/log/asusctl-hid-diag.txt` (HID/USB devices, `asusd` log, `leds` and
-`aura` checks).
+`aura` checks). `scripts/hw_test.sh` runs the interactive hardware test and
+writes `/var/log/asusctl-hw-test.txt`.
 
 ## Quick start
 
@@ -113,7 +121,7 @@ export RUST_LOG=info
   `/tmp/asusd-mock.json` when the service or ACPI methods are unavailable.
 - **Kernel driver.** `kext/AsusWMI.kext` implements the whitelisted WMI
   transport over ACPI (`WMNB`/`IANE`) and the scalar `IOUserClient` selectors
-  `0..=6`. On PureDarwin it uses the uACPI API exported by
+  `0..=7`. On PureDarwin it uses the uACPI API exported by
   `PDACPIPlatform.kext`. See [docs/PUREDARWIN_KEXT.md](docs/PUREDARWIN_KEXT.md).
 - **IOKit HID.** `rog-platform::hid_raw` uses `IOHIDDevice` for ASUS VID
   `0x0b05` and PIDs `0x1866`, `0x19b6`, `0x1854`, `0x1869`, `0x1862`, with an
@@ -135,19 +143,28 @@ Whitelisted controls on Darwin:
 - **Battery charge limit:** WMI DevID `0x00120057`, range `40..=100`.
 - **Platform profiles:** `Quiet`, `Balanced`, `Performance` via DevIDs
   `0x00120075` / `0x00110019` when the kext provides them; otherwise mock.
-- **Sensors:** CPU temperature, fan RPM, MUX state and backlight values via
-  read-only selector `5`; no fan-control writes. CPU temperature also feeds
+- **Sensors:** read-only selector `5` returns CPU temperature (WMI
+  `0x00120094`, fallback `0x00110011`), GPU temperature (`0x00120097`), fan
+  RPM (`0x00110013`/`0x00110014`) and GPU MUX/DGPU state. Every read requires
+  the DSTS presence bit, so absent devices do not return fake values. No
+  fan-control writes. CPU temperature also feeds
   `rog_platform::cpu::get_cpu_temp()`, and CPU model/frequency/RAM usage use
   `sysctlbyname`/`vm_stat`.
-- **Battery status and AC state:** direct IORegistry API (`AppleSmartBattery`)
-  with `ioreg` parsing and mock fallback; a background monitor applies the
-  saved AC/battery profile on power source changes.
-- **Keyboard backlight:** WMI selector `6` (`0..=3`) with mock fallback;
-  `asusctl leds get/set/next/prev` uses it.
+- **Battery status and AC state:** direct IORegistry lookup for
+  `AppleSmartBattery`, `PDACPIBattery` and `IOPMPowerSource`, with `ioreg`
+  fallback for the same classes and mock fallback; a background monitor
+  applies the saved AC/battery profile on power source changes.
+- **Keyboard backlight:** on Aura HID `0b05:1866` the daemon sends feature
+  report `5a ba c5 c4 <level>` and saves the level; WMI selector `6` (`0..=3`)
+  and mock fallback are used otherwise. `asusctl leds get/set/next/prev` uses
+  it.
 - **GPU mode / armoury:** `dgpu_disable` (`0x00090020`) and `gpu_mux_mode`
   (`0x00090016`/`0x00090026`) via selector `7` (`SetDev`), with
-  `egpu_connected` read-only; `asusctl armoury list/get/set` uses them. TDP/PPT
-  and `charge_mode` have no portable Darwin DevID and are not listed.
+  `egpu_connected` read-only; `asusctl armoury list/get/set` uses them. When
+  the MUX DevIDs are absent, `gpu_mux_mode` falls back to the saved value.
+  TDP/PPT and `charge_mode` have no portable Darwin DevID and are not listed. Long
+  firmware writes can take more than 10 seconds; the IPC client waits up to 60
+  seconds for a reply.
 - **One-shot full charge:** sets the limit to 100% and saves the previous
   limit in config.
 - **Aura lighting:** the daemon builds `0x5d 0xb3`/`0x5d 0xbd` reports and
@@ -161,9 +178,10 @@ Whitelisted controls on Darwin:
 Explicitly not implemented on Darwin: EC port access, fan control/fan curves,
 AniMe Matrix, Slash LED bar, SCSI LEDs, XG Mobile LEDs (explicit unsupported
 stubs with tests), TDP/PPT attributes, and real-hardware kext loading without
-the boot-KC workaround. Real-hardware Aura lighting is verified; keyboard
-backlight brightness, profiles, sensors, battery IORegistry properties, hotkey
-push events and GPU MUX writes still need checks on hardware; see
+the boot-KC workaround. Real-hardware Aura lighting, keyboard backlight
+brightness, profiles, battery status and charge limit, CPU temperature, fan
+RPM, GPU-mode reads and `dgpu_disable` read are verified. The `dgpu_disable`
+write and hotkey push events still need checks on hardware; see
 [Real hardware verification](#real-hardware-verification) and [TODO.md](TODO.md).
 
 ### `asusctl` commands on Darwin
@@ -176,7 +194,7 @@ push events and GPU MUX writes still need checks on hardware; see
 | `asusctl battery info/limit/oneshot` | Works | Limit validated `40..=100`; one-shot sets 100% and saves the base limit |
 | `asusctl armoury list/get/set` | Works | `dgpu_disable`, `gpu_mux_mode` (write) and `egpu_connected` (read-only); reboot note for GPU changes |
 | `asusctl aura effect/next/prev/power` | Works | Verified on real hardware for `effect static`; mock fallback without HID |
-| `asusctl brightness` | Works | Selector `6` (WMI) or mock brightness; real-hardware result needs a check |
+| `asusctl brightness` | Works | Aura HID feature report, selector `6` (WMI) or mock; keyboard backlight is verified via `leds` |
 | `asusctl fan-curve`, `anime`, `slash`, `scsi`, `backlight`, `xgmled` | Unsupported | Prints a clear unsupported message and exits cleanly |
 
 ## Architecture
@@ -190,7 +208,7 @@ asusd (Darwin daemon)
    |-- PlatformBackend
    |     |-- DarwinBackend ---> AsusWMI.kext / IOKit HID
    |     `-- MockBackend -----> /tmp/asusd-mock.json (fallback)
-   `-- IORegistry AppleSmartBattery (battery/AC status)
+   `-- IORegistry AppleSmartBattery / PDACPIBattery (battery/AC status)
 ```
 
 | Path | Purpose |
@@ -329,9 +347,10 @@ launchctl unload -w /Library/LaunchDaemons/org.asuslinux.asusd.plist
 - **Aura reports no device:** QEMU has no ASUS HID hardware; use
   `ASUSD_HID_DRY_RUN=1` to inspect reports without a device. On a laptop run
   `scripts/hid_diag.sh` and check `/var/log/asusctl-hid-diag.txt`.
-- **Keyboard backlight (`asusctl leds`) does not change:** on the tested laptop
-  selector `6` returned success but the brightness read back as `0`; this
-  needs a check on hardware.
+- **Keyboard backlight (`asusctl leds`) does not change:** on Aura HID
+  `0b05:1866` the daemon sends feature report `5a ba c5 c4 <level>`. If the
+  level does not change, run `scripts/hid_diag.sh` and check that the HID
+  device is found.
 - **Linux host check fails on `libudev`:** install `libudev` development
   packages or cross-check only Darwin targets.
 
