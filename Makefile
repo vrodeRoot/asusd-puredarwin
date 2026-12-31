@@ -206,4 +206,11 @@ ifeq ($(STRIP_BINARIES),1)
 endif
 
 
-.PHONY: all clean distclean install uninstall update build bindings
+# Optional internal-display backlight module. Not part of the default build.
+extra-backlight:
+	$(MAKE) -C extras/backlight
+
+install-extra-backlight: extra-backlight
+	$(MAKE) -C extras/backlight install prefix="$(prefix)" DESTDIR="$(DESTDIR)"
+
+.PHONY: all clean distclean install uninstall update build bindings extra-backlight install-extra-backlight

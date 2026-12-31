@@ -1,0 +1,5 @@
+kext/*.o
+kext/PDBacklight.kext/
+kext/test_levels
+cli/pd-brightness
+cli/pd-brightness.o
