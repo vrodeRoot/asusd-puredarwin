@@ -65,7 +65,7 @@ kernel collection.
 | --- | --- | --- |
 | Загрузка + launchd-сервис | Проверено | `org.asuslinux.asusd` запускается, `/var/run/asusd.sock` работает, `asusctl info` отвечает |
 | Подключение `AsusWMI.kext` | Проверено | В `ioreg` есть `AsusWMI` + `AsusWMIUserClient`; ACPI `INIT`/`DSTS` отвечают |
-| Подсветка клавиатуры Aura | Проверено | Статический красный/зелёный, breathe и rainbow-cycle меняют цвет клавиатуры; HID `0b05:1866` записан через `IOHIDLibUserClient` |
+| Подсветка клавиатуры Aura | Проверено | Статический красный/зелёный и rainbow-cycle меняют цвет клавиатуры; HID `0b05:1866` записан через `IOHIDLibUserClient`. Двухцветный `breathe` на этом ноутбуке показывает только colour1 (пульсирует красным вместо красно-синего); CLI теперь сохраняет оба цвета и скорость для диагностики |
 | Яркость подсветки (`asusctl leds`) | Проверено | `leds get` изменился с `2` на `3`; `leds set low` и `high` работают через HID-отчёт `5a ba c5 c4 <level>` |
 | Профили (`asusctl profile`) | Проверено | `profile get/set` переключает Quiet, Balanced и Performance через WMI `0x00120075` |
 | Статус батареи и AC | Проверено | `info` показывает `Battery status: Charged (100%)`; батарея найдена через класс `PDACPIBattery` |
@@ -200,7 +200,7 @@ push-события hotkey ещё требуют проверки на желе�
 | `asusctl profile ac/battery/tuning` | Работает | Пишется в конфиг; tuning — best-effort |
 | `asusctl battery info/limit/oneshot` | Работает | Лимит `40..=100`; one-shot ставит 100% и сохраняет прежний лимит |
 | `asusctl armoury list/get/set` | Работает | `dgpu_disable`, `gpu_mux_mode` (запись), `egpu_connected` (только чтение); для GPU нужен ребут |
-| `asusctl aura effect/next/prev/power` | Работает | На реальном железе проверен `effect static`; mock-fallback без HID |
+| `asusctl aura effect/next/prev/power` | Работает | Реальное железо: `effect static` и `rainbow-cycle` работают; двухцветный `breathe` показывает только colour1; mock-fallback без HID |
 | `asusctl brightness` | Работает | Feature-отчёт Aura HID, selector `6` (WMI) или mock; подсветка клавиатуры проверена через `leds` |
 | `asusctl fan-curve`, `anime`, `slash`, `scsi`, `backlight`, `xgmled` | Не поддерживается | Выводит понятное сообщение и завершается без ошибки |
 

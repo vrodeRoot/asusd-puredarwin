@@ -505,6 +505,7 @@ impl From<&TwoColourSpeed> for AuraEffect {
         Self {
             colour1: aura.colour,
             colour2: aura.colour2,
+            speed: aura.speed,
             zone: aura.zone,
             ..Default::default()
         }
@@ -527,6 +528,7 @@ impl From<&StarsTwoColour> for AuraEffect {
         Self {
             colour1: aura.colour,
             colour2: aura.colour2,
+            speed: aura.speed,
             zone: aura.zone,
             ..Default::default()
         }
@@ -659,5 +661,54 @@ impl From<&SetAuraBuiltin> for AuraEffect {
                 data
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn red() -> Colour {
+        Colour { r: 255, g: 0, b: 0 }
+    }
+
+    fn blue() -> Colour {
+        Colour { r: 0, g: 0, b: 255 }
+    }
+
+    #[test]
+    fn breathe_preserves_colours_and_speed() {
+        let cmd = SetAuraBuiltin::Breathe(TwoColourSpeed {
+            colour: red(),
+            colour2: blue(),
+            speed: Speed::High,
+            zone: AuraZone::None,
+        });
+        let effect = AuraEffect::from(&cmd);
+        assert_eq!(effect.mode, AuraModeNum::Breathe);
+        assert_eq!(effect.colour1, red());
+        assert_eq!(effect.colour2, blue());
+        assert_eq!(effect.speed, Speed::High);
+
+        let bytes: [u8; rog_aura::AURA_LAPTOP_LED_MSG_LEN] = (&effect).into();
+        assert_eq!(bytes[3], 1);
+        assert_eq!([bytes[4], bytes[5], bytes[6]], [255, 0, 0]);
+        assert_eq!([bytes[10], bytes[11], bytes[12]], [0, 0, 255]);
+        assert_eq!(bytes[7], Speed::High as u8);
+    }
+
+    #[test]
+    fn stars_preserve_colours_and_speed() {
+        let cmd = SetAuraBuiltin::Stars(StarsTwoColour {
+            colour: red(),
+            colour2: blue(),
+            speed: Speed::Low,
+            zone: AuraZone::None,
+        });
+        let effect = AuraEffect::from(&cmd);
+        assert_eq!(effect.mode, AuraModeNum::Star);
+        assert_eq!(effect.colour1, red());
+        assert_eq!(effect.colour2, blue());
+        assert_eq!(effect.speed, Speed::Low);
     }
 }

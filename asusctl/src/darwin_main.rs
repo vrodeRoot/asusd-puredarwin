@@ -218,7 +218,10 @@ fn handle_aura(client: &mut Client, mode: &LedModeCommand) -> Res<()> {
         let mode_name = <&str>::from(&effect.mode);
         let value = serde_json::to_value(&effect)?;
         let res = call(client, "aura_set_effect", value)?;
-        println!("Aura effect set to {mode_name} (colour1={:?})", effect.colour1);
+        println!(
+            "Aura effect set to {mode_name} (colour1={:?}, colour2={:?}, speed={:?})",
+            effect.colour1, effect.colour2, effect.speed
+        );
         print_aura_result(&res, "Aura effect");
     }
     Ok(())

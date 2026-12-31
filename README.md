@@ -64,7 +64,7 @@ embedded in the boot kernel collection.
 | --- | --- | --- |
 | Boot + launchd service | Verified | `org.asuslinux.asusd` starts, `/var/run/asusd.sock` works, `asusctl info` answers |
 | `AsusWMI.kext` bind | Verified | `ioreg` shows `AsusWMI` + `AsusWMIUserClient`; ACPI `INIT`/`DSTS` respond |
-| Aura keyboard lighting | Verified | Static red/green, breathe and rainbow-cycle change the keyboard; HID `0b05:1866` is written through `IOHIDLibUserClient` |
+| Aura keyboard lighting | Verified | Static red/green and rainbow-cycle change the keyboard; HID `0b05:1866` is written through `IOHIDLibUserClient`. Two-colour `breathe` only shows colour1 on this laptop (pulses red instead of red/blue); CLI now preserves both colours and speed for diagnosis |
 | Keyboard backlight brightness (`asusctl leds`) | Verified | `leds get` changed `2` to `3`; `leds set low` and `high` work through HID report `5a ba c5 c4 <level>` |
 | Platform profiles (`asusctl profile`) | Verified | `profile get/set` switches between Quiet, Balanced and Performance through WMI `0x00120075` |
 | Battery status and AC state | Verified | `info` shows `Battery status: Charged (100%)`; battery is found through the `PDACPIBattery` class |
@@ -203,7 +203,7 @@ RPM, GPU-mode reads and `dgpu_disable` read/write are verified. The effect of
 | `asusctl profile ac/battery/tuning` | Works | Stored in config; tuning is best-effort |
 | `asusctl battery info/limit/oneshot` | Works | Limit validated `40..=100`; one-shot sets 100% and saves the base limit |
 | `asusctl armoury list/get/set` | Works | `dgpu_disable`, `gpu_mux_mode` (write) and `egpu_connected` (read-only); reboot note for GPU changes |
-| `asusctl aura effect/next/prev/power` | Works | Verified on real hardware for `effect static`; mock fallback without HID |
+| `asusctl aura effect/next/prev/power` | Works | Real hardware: `effect static` and `rainbow-cycle` work; two-colour `breathe` shows colour1 only; mock fallback without HID |
 | `asusctl brightness` | Works | Aura HID feature report, selector `6` (WMI) or mock; keyboard backlight is verified via `leds` |
 | `asusctl fan-curve`, `anime`, `slash`, `scsi`, `backlight`, `xgmled` | Unsupported | Prints a clear unsupported message and exits cleanly |
 

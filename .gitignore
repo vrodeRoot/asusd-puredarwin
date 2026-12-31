@@ -46,3 +46,6 @@ test_qemu.sh
 
 # Local kext security audit (never commit)
 /AUDIT_KEXT.md
+
+# Local interactive hardware test script (never commit)
+/scripts/hw_test.sh

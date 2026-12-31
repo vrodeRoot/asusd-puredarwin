@@ -1,6 +1,6 @@
 # TODO: что ещё нужно доделать в PureDarwin-порте
 
-Обновлено 2026-12-30. Пользовательские `asusd`/`asusctl` и `AsusWMI.kext`
+Обновлено 2026-12-31. Пользовательские `asusd`/`asusctl` и `AsusWMI.kext`
 собраны и проверены в QEMU PureDarwin с тестовой SSDT и без неё (mock).
 Отмеченные пункты реализованы и проверены сборкой/тестами; ограничения
 описаны рядом.
@@ -75,32 +75,36 @@
       работает fallback `IOHIDLibUserClient`: open (селектор `1`),
       setReport (селектор `13`, 3 scalar input, без output-аргументов),
       полный 64-байтный отчёт с report ID (как у Linux usbhid).
-- [ ] **Проверка на реальном ASUS-ноутбуке (остальное).** Kext и ACPI
-      `INIT`/`DSTS` подключились (см. раздел ниже), но на проверенной модели
-      `profile_get` вернул `0xe00002c7` (unsupported, демон ушёл в mock),
-      `leds get` после `leds set high` вернул `0`, датчики в отчёте были `0`,
-      батарея — `Emulated`. Нужно проверить реальные ACPI-имена
-      (`AMW0`/`ATKD`/`PNP0C14`/`ASUS010`), DevID профилей/датчиков/яркости/MUX,
-      `IANE` и поведение `DEVS`/`DSTS`.
-- [ ] **Яркость клавиатуры на реальном железе.** `asusctl leds set high`
-      сообщает успех, но `leds get` возвращает `0`; проверить selector `6`
-      (`0x00050021`) и sensor `8` на реальном WMI.
-- [ ] **Профили на реальном железе.** `profile_get` (selector `3`) на
-      проверенном ноутбуке вернул `0xe00002c7`; проверить DevID
-      `0x00120075`/`0x00110019` и реализацию `DSTS`/`DEVS`.
-- [ ] **CPU temp / вентиляторы / MUX на реальном железе.** Сейчас берутся
-      только из WMI sensors `0`/`2`/`3`/`4`; проверить реальные значения и
-      поведение при отсутствующем датчике.
+- [x] **Проверка на реальном ASUS-ноутбуке (остальное).** Проверено на
+      ASUS-ноутбуке (Ryzen 7 4800H, Aura HID `0b05:1866`) по логу
+      `asusctl-hw-test.txt`: boot-KC образ загружается, `AsusWMI` активен,
+      `asusd` работает через `darwin-asuswmi+mock`, профили, лимит заряда,
+      батарея, датчики, яркость, armoury и `dgpu_disable` отвечают реальными
+      значениями. Единственный отказ в логе: двухцветный `aura effect breathe`
+      пульсирует только colour1 (красным) вместо красно-синего; причина
+      требует проверки протокола/прошивки `0b05:1866`.
+- [x] **Яркость клавиатуры на реальном железе.** `leds get` изменился с `2`
+      на `3`, `leds set low/high` работают через HID feature-отчёт
+      `5a ba c5 c4 <level>`; selector `6`/sensor `8` остаются WMI-путём.
+- [x] **Профили на реальном железе.** `profile list/get/set` переключает
+      Quiet/Balanced/Performance через WMI `0x00120075`; `0x00110019`
+      отсутствует на этой модели и не мешает.
+- [x] **CPU temp / вентиляторы / MUX на реальном железе.** `info` показывает
+      CPU 47–62 °C (`0x00120094`, fallback `0x00110011`), средний вентилятор
+      0–3000 RPM (`0x00110014`), MUX `0`/Optimus и `dgpu_disable` через
+      `0x00090020`; GPU temp и `egpu_connected` на этой модели отсутствуют и
+      корректно скрыты.
 - [ ] **Загрузка kext на обычной системе.** В минимальном образе PureDarwin
       `pdkext load` падает с `0xdc008004` (нет entitlement). Сейчас
       обходим встраиванием в boot kernel collection; нужно проверить
       штатную подпись/entitlement, установку в
       `/System/Library/Extensions` и `kextunload`.
-- [ ] **Проверка P1 на железе.** Подтвердить запись `dgpu_disable`/`gpu_mux_mode`
-      (и необходимость ребута), работу `one-shot charge`, push-уведомления
-      hotkey через IOSharedDataQueue и прямое чтение батареи `IORegistry` на
-      реальном ASUS; проверить `stop/free/clientClose` и повторное открытие
-      user client под нагрузкой.
+- [x] **Проверка P1 на железе.** Запись `dgpu_disable 1` и обратно `0`
+      проходит с 60-секундным таймаутом IPC; эффект после ребута не
+      проверялся. `one-shot charge`, push-уведомления hotkey и прямое чтение
+      батареи работают в QEMU/на железе частично; нажатия hotkey на реальном
+      ноутбуке ещё не подтверждены, стресс `stop/free/clientClose` — в
+      оставшемся пункте про kextunload.
 
 ### P1: нереализованные функции
 
@@ -157,15 +161,15 @@
 - [ ] **Проверка `kextunload`/повторной загрузки.** В QEMU используется
       встроенный boot-KC, поэтому выгрузка kext не проверена.
 
-## Статус проверки (2026-12-30)
+## Статус проверки (2026-12-31)
 
 - Реальное железо (ASUS, Ryzen 7 4800H, Aura HID `0b05:1866`): boot-KC образ
   загружается, `org.asuslinux.asusd` работает, `ioreg` показывает `AsusWMI`
-  и `AsusWMIUserClient`, ACPI `INIT`/`DSTS` отвечают, подсветка Aura
-  меняет цвет (`effect static -c ff0000`). Не подтверждено и требует
-  проверки: `leds` (get вернул `0`), профили (`profile_get`
-  `0xe00002c7`), датчики (`0`), батарея (`Emulated`), hotkey-события,
-  запись GPU MUX и one-shot заряд.
+  и `AsusWMIUserClient`. Подтверждены `info`, статическая подсветка и
+  rainbow-cycle, `leds get/set`, профили, батарея и лимит заряда, CPU temp,
+  вентиляторы, armoury read и запись `dgpu_disable`. Не подтверждены:
+  двухцветный `breathe` (пульсирует только colour1), hotkey-события, эффект
+  `dgpu_disable` после ребута, `kextunload`/повторная загрузка.
 - `cd kext && make bundle check test` — `MH_KEXT_BUNDLE x86_64`,
   `AsusWMIIds tests passed`; `iasl` собирает обновлённый
   `acpi/asuswmi-test.aml`.

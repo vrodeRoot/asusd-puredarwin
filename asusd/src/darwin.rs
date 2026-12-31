@@ -318,8 +318,8 @@ impl DaemonState {
                 let effect: AuraEffect = serde_json::from_value(req.params.clone())
                     .map_err(|e| format!("invalid AuraEffect: {e}"))?;
                 info!(
-                    "Aura effect requested: mode={:?} zone={:?} colour1={:?}",
-                    effect.mode, effect.zone, effect.colour1
+                    "Aura effect requested: mode={:?} zone={:?} colour1={:?} colour2={:?} speed={:?}",
+                    effect.mode, effect.zone, effect.colour1, effect.colour2, effect.speed
                 );
                 let sent = self.apply_aura_effect(effect, true)?;
                 Ok(json!({"ok": true, "sent": sent, "mock": !sent}))

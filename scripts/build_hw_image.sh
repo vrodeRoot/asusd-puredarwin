@@ -44,6 +44,10 @@ dbg() {
 mkdir -p "$WORK/files"
 cp -f "$BIN_DIR/asusd" "$BIN_DIR/asusctl" "$WORK/files/"
 chmod 755 "$WORK/files/asusd" "$WORK/files/asusctl"
+if [ -f "$REPO/scripts/hw_test.sh" ]; then
+    cp -f "$REPO/scripts/hw_test.sh" "$WORK/files/hw_test.sh"
+    chmod 755 "$WORK/files/hw_test.sh"
+fi
 
 cat > "$WORK/files/org.asuslinux.asusd.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -132,6 +136,9 @@ put() {
 put "$WORK/files/asusd" /usr/local/bin/asusd 0100755
 put "$WORK/files/asusctl" /usr/local/bin/asusctl 0100755
 put "$WORK/files/asusctl-hw-report.sh" /usr/local/bin/asusctl-hw-report.sh 0100755
+if [ -f "$WORK/files/hw_test.sh" ]; then
+    put "$WORK/files/hw_test.sh" /usr/local/bin/hw_test.sh 0100755
+fi
 put "$WORK/files/org.asuslinux.asusd.plist" \
     /Library/LaunchDaemons/org.asuslinux.asusd.plist 0100644
 put "$KEXT_DIR/MacOS/AsusWMI" \
