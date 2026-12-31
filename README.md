@@ -53,7 +53,7 @@ Install from a GitHub release on PureDarwin:
 curl -fsSL https://raw.githubusercontent.com/vrodeRoot/asusd-puredarwin/puredarwin-port/scripts/install.sh | sudo sh
 ```
 
-Set `VERSION=puredarwin-port-v0.2.0` to select a release, or `SKIP_KEXT=1` /
+Set `VERSION=puredarwin-port-v0.4.0` to select a release, or `SKIP_KEXT=1` /
 `SKIP_SERVICE=1` to skip steps.
 
 Build from Linux:

@@ -53,7 +53,7 @@ ASUS Ryzen 7 4800H (2026-12-31), boot-KC образ с `AsusWMI.kext`:
 curl -fsSL https://raw.githubusercontent.com/vrodeRoot/asusd-puredarwin/puredarwin-port/scripts/install.sh | sudo sh
 ```
 
-`VERSION=puredarwin-port-v0.2.0` выбирает релиз; `SKIP_KEXT=1` и
+`VERSION=puredarwin-port-v0.4.0` выбирает релиз; `SKIP_KEXT=1` и
 `SKIP_SERVICE=1` пропускают шаги.
 
 Сборка с Linux:
