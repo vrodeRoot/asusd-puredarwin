@@ -68,7 +68,7 @@ cd kext && make test
 
 ## 3. Installing on a real PureDarwin system
 
-Copy the bundle to the system extensions directory and fix ownership:
+Copy the bundle into the system extensions directory and fix ownership:
 
 ```sh
 sudo cp -R AsusWMI.kext /System/Library/Extensions/
@@ -76,13 +76,69 @@ sudo chown -R root:wheel /System/Library/Extensions/AsusWMI.kext
 sudo chmod -R 755 /System/Library/Extensions/AsusWMI.kext
 ```
 
-Load it with the PureDarwin loader:
+PureDarwin's kernel only loads kexts from a **kernel collection**; it does not
+load a `.kext` directory directly by path. `/System/Library/Extensions` is the
+input tree for building the boot or auxiliary kernel collection.
+
+### Full PureDarwin image (signed `pdkext`, Aux KC)
+
+Recent full images ship a signed `/usr/sbin/pdkext` with
+`com.apple.private.security.kext-collection-management`. The standard load path
+is an auxiliary kernel collection linked against the image's boot KC:
+
+1. Add `AsusWMI.kext` to the image's Aux KC when building it (in PureDarwin
+   terms, set `auxKexts = [ "AsusWMI.kext" ]` for the image's KC derivation).
+   The underlying `kc-builder` command is:
+
+   ```sh
+   kc-builder -kernel <base-kernel> <boot -kext ...> <boot -codeless ...> \
+       -aux-kext /System/Library/Extensions/AsusWMI.kext \
+       -aux-o aux.kc -boot-kc <boot-kc> -o kernel
+   ```
+
+   The boot inputs must reproduce the running boot KC byte-for-byte; the
+   codeless KPI plists come from XNU's `System.kext/PlugIns` and are not all
+   present in the installed root filesystem.
+
+2. Install the resulting collection as
+   `/Library/KernelCollections/AuxiliaryKernelExtensions.kc` (keep a backup of
+   the previous collection).
+
+3. Add the bundle ID to `/etc/pdkext.load`:
+
+   ```text
+   org.asuslinux.AsusWMI
+   ```
+
+4. Reboot. The launch daemon `org.puredarwin.pdkext` runs `/usr/sbin/pdkext
+   boot`, which calls `load-aux` on the Aux KC and then `LoadFromKC` for every
+   line in `/etc/pdkext.load`.
+
+You can also load an Aux KC manually before one is loaded at boot:
 
 ```sh
+sudo /usr/sbin/pdkext load-aux /Library/KernelCollections/AuxiliaryKernelExtensions.kc
 sudo /usr/sbin/pdkext load org.asuslinux.AsusWMI
 ```
 
-Verify the service and startup log:
+The kernel allows only one Aux KC per boot. Check which collection is loaded
+with `sysctl kern.auxiliaryfilesetuuid`. `pdkext load <bundle-id>` only starts a
+kext that is already inside the loaded boot or Aux KC; it does not read a
+bundle from `/System/Library/Extensions`.
+
+When replacing an existing Aux KC, include every out-of-tree kext from the
+previous collection (for example the full image's prebuilt DRM/FBSD drivers).
+Some of those bundles are not present under `/System/Library/Extensions` on the
+image, so rebuilding from installed extensions alone can drop them. Build the
+Aux KC from the image definition or keep the old collection as backup.
+
+### Minimal PureDarwin image
+
+The minimal image's `/usr/sbin/pdkext` is unsigned and lacks the kext-collection
+entitlement, so it returns `0xdc008004` even as root. Use the boot-KC workaround
+in section 4 on that image.
+
+### Verify the loaded kext
 
 ```sh
 ioreg -l -w 0 -p IOService | grep -i -B3 -A12 AsusWMI
@@ -97,11 +153,35 @@ AsusWMI: DSTS method=0x53545344 ret=0x0
 AsusWMI: profile support=1 dev_id=0x120075
 ```
 
-Unload when needed:
+### Unload
+
+The full PureDarwin image has no `kextunload` binary, and `pdkext` has no
+`unload` subcommand. The kernel still supports the `Kext Request Predicate`
+`Unload` for bundle IDs; it requires root and the same
+`com.apple.private.security.kext-collection-management` entitlement.
+
+`scripts/pdkext_unload.c` sends that request with
+`Terminate IOServices=true`. The full image includes `clang` and `python3`, so
+it can be built and signed on the system itself:
 
 ```sh
-sudo /usr/sbin/pdkext unload org.asuslinux.AsusWMI
+clang -O2 -fno-stack-protector -Wl,-adhoc_codesign \
+  -o pdkext_unload scripts/pdkext_unload.c
+python3 scripts/sign_pdkext_helper.py pdkext_unload \
+  scripts/pdkext_unload.entitlements pdkext_unload_signed
+sudo install -m 755 pdkext_unload_signed /usr/local/sbin/pdkext_unload
+sudo /usr/local/sbin/pdkext_unload org.asuslinux.AsusWMI
 ```
+
+After unloading, the kext can be started again from the still-loaded Aux KC:
+
+```sh
+sudo /usr/sbin/pdkext load org.asuslinux.AsusWMI
+```
+
+Verified on the full image in QEMU: `pdkext_unload` removed the `AsusWMI`
+service from `ioreg`, and `pdkext load org.asuslinux.AsusWMI` started it again.
+Unknown bundle IDs return `0xdc008006`.
 
 `asusd` and `asusctl` are installed separately as described in `README.md`
 and use `/var/run/asusd.sock` by default, overridable with `ASUSD_SOCKET`.
@@ -155,12 +235,19 @@ Without the SSDT/kext, `asusd` logs the missing service warning and uses
 
 ## 6. Troubleshooting
 
-- **`pdkext: the kernel refused org.asuslinux.AsusWMI: 0xdc008004`**: expected
-  on the current minimal image; use the boot-KC embedding path above or a
-  signed/entitled `pdkext`.
-- **No `AsusWMI` in `ioreg` and no `INIT` log**: check that the boot KC was
-  rebuilt with the kext and that both ESP and root store kernel copies were
-  replaced; also check `PDACPIPlatform` namespace init logs.
+- **`pdkext: the kernel refused ...: 0xdc008004`**: the loader lacks the
+  kext-collection-management entitlement (minimal image) or the helper lacks
+  its signed entitlements. Use a signed/entitled `pdkext`/helper, or the
+  boot-KC embedding path above.
+- **`pdkext: the kernel refused ...: 0xdc008006`**: the bundle ID is not in the
+  loaded boot or Aux KC. Rebuild/install the Aux KC with `AsusWMI.kext` (or
+  embed it in the boot KC) and reboot.
+- **`load-aux` is refused after boot**: an Aux KC is already loaded. The
+  kernel accepts only one per boot; install the updated collection and reboot.
+- **No `AsusWMI` in `ioreg` and no `INIT` log**: check that the boot or Aux KC
+  contains the kext, that `/etc/pdkext.load` lists `org.asuslinux.AsusWMI` on
+  the Aux KC path, and that `sysctl kern.auxiliaryfilesetuuid` shows a loaded
+  collection. Also check `PDACPIPlatform` namespace init logs.
 - **`deferred start timed out waiting for ACPI`**: the platform expert never
   initialized the uACPI namespace, or the SSDT lacks a matching
   `PNP0C14`/`ASUS010` node with `_UID` `ATK`/`ASUSWMI`.

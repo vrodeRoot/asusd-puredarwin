@@ -20,8 +20,9 @@ GUI, драйвер `AsusWMI.kext` и опциональный модуль `PDB
 > Aura static/rainbow, яркость клавиатуры, профили, батарея и лимит заряда,
 > температура CPU, вентиляторы, чтение режима GPU и запись `dgpu_disable`.
 > Двухцветный `breathe` на этом ноутбуке показывает только colour1.
-> Динамическая загрузка `pdkext load` в минимальном образе отклоняется
-> (`0xdc008004`, нет entitlement); в тестовом образе kext встроен в boot-KC.
+> Полные образы PureDarwin загружают `AsusWMI.kext` из auxiliary kernel
+> collection подписанным `/usr/sbin/pdkext`; минимальные образы отклоняют
+> динамическую загрузку (`0xdc008004`) и встраивают kext в boot collection.
 
 > [!WARNING]
 > Порт, его kext-драйверы и документация написаны с помощью AI. Проверяйте
@@ -60,7 +61,8 @@ ASUS Ryzen 7 4800H (2026-12-31), boot-KC образ с `AsusWMI.kext`:
 | Датчики | CPU 47–62 °C (`0x00120094`); средний вентилятор 0–3000 RPM (`0x00110014`) |
 | Режим GPU | `Optimus`/MUX `0`; `dgpu_disable` 0↔1 проходит с таймаутом IPC 60 с; эффект после ребута не проверен |
 | Отсутствует | Температура GPU `0x00120097`, `egpu_connected` |
-| Не проверено | Hotkey-события; `kextunload`/повторная загрузка |
+| Перезагрузка kext | `pdkext_unload` + `pdkext load` проверены в QEMU на полном образе; на железе не проверены |
+| Не проверено | Hotkey-события |
 
 `scripts/hid_diag.sh` сохраняет диагностический отчёт в
 `/var/log/asusctl-hid-diag.txt`.
@@ -108,10 +110,13 @@ sudo VERSION=puredarwin-port-v0.4.0 sh install.sh
 /usr/local/bin/asusctl info
 ```
 
-В минимальном образе PureDarwin `pdkext load` может завершиться ошибкой
-`0xdc008004`; установщик предупредит об этом и оставит kext установленным.
-Чтобы загрузить его, встройте `AsusWMI.kext` в boot kernel collection (см.
-[docs/PUREDARWIN_KEXT.md](docs/PUREDARWIN_KEXT.md)).
+В минимальном образе PureDarwin `pdkext load` завершается ошибкой
+`0xdc008004`, потому что у загрузчика нет entitlement на kext collection;
+установщик предупредит и оставит kext установленным. Там встройте
+`AsusWMI.kext` в boot kernel collection. В полных образах подписанный
+`pdkext` загружает kext из auxiliary kernel collection (`0xdc008006` значит,
+что kext нет в загруженной collection); пересоберите Aux KC и перезагрузитесь.
+См. [docs/PUREDARWIN_KEXT.md](docs/PUREDARWIN_KEXT.md).
 
 ### Сборка с Linux
 
@@ -201,7 +206,8 @@ sudo make install-extra-backlight  # установить kext и /usr/bin/pd-br
 - **One-shot заряд:** ставит 100% и сохраняет прежний лимит.
 
 Не реализовано: доступ к EC, управление вентиляторами и кривые, AniMe, Slash,
-SCSI/XG Mobile, TDP/PPT и штатная загрузка kext без boot-KC.
+SCSI/XG Mobile, TDP/PPT и прямая загрузка `.kext` по пути на PureDarwin (kext
+загружаются только через boot или auxiliary kernel collection).
 
 ### Команды `asusctl`
 
@@ -271,8 +277,12 @@ make extra-backlight && make -C extras/backlight test
 
 - **Backend `mock`:** нет сервиса `AsusWMI` или ACPI-устройства; это штатно
   для QEMU без SSDT. `asusd` пишет warning и не падает.
-- **`pdkext load` возвращает `0xdc008004`:** у `pdkext` нет entitlement на
-  kext collection; нужен подписанный loader или boot-KC embedding.
+- **`pdkext load` возвращает `0xdc008004`:** у `pdkext` или helper нет
+  entitlement на kext collection (минимальный образ); нужен подписанный
+  loader/helper или boot-KC embedding.
+- **`pdkext load` возвращает `0xdc008006`:** bundle ID нет в загруженной boot
+  или Aux KC; добавьте `AsusWMI.kext` в
+  `/Library/KernelCollections/AuxiliaryKernelExtensions.kc` и перезагрузитесь.
 - **`asusctl` не подключается:** проверьте одинаковый `ASUSD_SOCKET` у
   `asusd` и доступ на запись к сокету.
 - **Конфиг не сохраняется:** проверьте права на `ASUSD_CONFIG_DIR`; иначе
@@ -292,9 +302,9 @@ make extra-backlight && make -C extras/backlight test
 > Удаление стирает системные бинарники, launchd job и kext. Сначала сохраните
 > резервную копию `/usr/local/etc/asusd` и своей конфигурации. Если при
 > запуске `install.sh` задавались свои `PREFIX`, `EXT_DIR` или `PLIST_DIR`,
-> поправьте пути ниже. Kext, встроенный в boot kernel collection, нужно
-> убрать из collection и пересобрать/перезагрузить систему: удаления
-> каталога `.kext` недостаточно.
+> поправьте пути ниже. Kext в boot или auxiliary kernel collection остаётся
+> в загруженной collection, пока его не выгрузят или не пересоберут систему с
+> перезагрузкой: удаления каталога `.kext` недостаточно.
 
 Остановите и удалите демон и бинарники:
 
@@ -304,20 +314,29 @@ sudo rm -f /Library/LaunchDaemons/org.asuslinux.asusd.plist
 sudo rm -f /usr/local/bin/asusd /usr/local/bin/asusctl
 ```
 
-Выгрузите и удалите `AsusWMI.kext`:
+Выгрузите и удалите `AsusWMI.kext` (в PureDarwin нет `kextunload` и
+`pdkext unload`; `pdkext_unload` — entitled helper из
+[docs/PUREDARWIN_KEXT.md](docs/PUREDARWIN_KEXT.md), опционален и ставится,
+только если есть в релизном архиве):
 
 ```sh
-sudo /usr/sbin/pdkext unload org.asuslinux.AsusWMI 2>/dev/null || true
+sudo /usr/local/sbin/pdkext_unload org.asuslinux.AsusWMI 2>/dev/null || true
 sudo rm -rf /System/Library/Extensions/AsusWMI.kext
 ```
+
+Также удалите `org.asuslinux.AsusWMI` из `/etc/pdkext.load`, пересоберите
+auxiliary kernel collection, если он используется, и перезагрузитесь.
 
 Опциональный модуль `PDBacklight.kext` и его CLI:
 
 ```sh
-sudo /usr/sbin/pdkext unload org.asuslinux.PDBacklight 2>/dev/null || true
+sudo /usr/local/sbin/pdkext_unload org.asuslinux.PDBacklight 2>/dev/null || true
 sudo rm -rf /System/Library/Extensions/PDBacklight.kext
 sudo rm -f /usr/bin/pd-brightness
 ```
+
+Удалите `org.asuslinux.PDBacklight` из `/etc/pdkext.load` и пересоберите
+kernel collection, если модуль был встроен туда.
 
 Опциональная конфигурация и логи (удаляйте, только если больше не нужны):
 

@@ -21,8 +21,9 @@ when no hardware or kext is available.
 > Aura static/rainbow effects, keyboard brightness, profiles, battery and
 > charge limit, CPU temperature, fan RPM, GPU-mode reads and `dgpu_disable`
 > writes. Two-colour Aura `breathe` shows colour1 only on this laptop.
-> Dynamic `pdkext load` fails in the minimal image (`0xdc008004` entitlement);
-> the test image embeds the kext in the boot kernel collection.
+> Full PureDarwin images load `AsusWMI.kext` from an auxiliary kernel
+> collection through the signed `/usr/sbin/pdkext`; minimal images reject
+> dynamic loads (`0xdc008004`) and embed the kext in the boot collection.
 
 > [!WARNING]
 > This port, its kexts, and its documentation were written with AI assistance.
@@ -61,7 +62,8 @@ ASUS Ryzen 7 4800H laptop (2026-12-31), boot-KC image with `AsusWMI.kext`:
 | Sensors | CPU 47–62 °C (`0x00120094`); middle fan 0–3000 RPM (`0x00110014`) |
 | GPU mode | `Optimus`/MUX `0`; `dgpu_disable` 0↔1 succeeds with the 60 s IPC timeout; reboot effect not checked |
 | Not present | GPU temperature `0x00120097`, `egpu_connected` |
-| Not checked | Hotkey events; `kextunload`/reload |
+| Kext reload | `pdkext_unload` + `pdkext load` verified in QEMU on the full image; not checked on hardware |
+| Not checked | Hotkey events |
 
 `scripts/hid_diag.sh` writes a hardware diagnostic report to
 `/var/log/asusctl-hid-diag.txt`.
@@ -109,10 +111,13 @@ After installation, check the daemon:
 /usr/local/bin/asusctl info
 ```
 
-On the minimal PureDarwin image, `pdkext load` may fail with `0xdc008004`;
-the installer warns and leaves the kext installed. Embed `AsusWMI.kext` in the
-boot kernel collection to load it (see
-[docs/PUREDARWIN_KEXT.md](docs/PUREDARWIN_KEXT.md)).
+On the minimal PureDarwin image, `pdkext load` fails with `0xdc008004`
+because the loader lacks the kext-collection entitlement; the installer warns
+and leaves the kext installed. Embed `AsusWMI.kext` in the boot kernel
+collection there. On full images the signed `pdkext` loads the kext from an
+auxiliary kernel collection (`0xdc008006` means it is not in the loaded
+collection); rebuild the Aux KC and reboot. See
+[docs/PUREDARWIN_KEXT.md](docs/PUREDARWIN_KEXT.md).
 
 ### Build from Linux
 
@@ -199,7 +204,8 @@ Details, `kextload`/`pdkext load`, and `ioreg` verification:
 - **One-shot charge:** sets 100% and saves the previous limit.
 
 Not implemented: EC port access, fan control/curves, AniMe, Slash, SCSI/XG
-Mobile LEDs, TDP/PPT, and normal kext loading without boot-KC embedding.
+Mobile LEDs, TDP/PPT, and direct `.kext` bundle loading on PureDarwin (kexts
+load only through boot or auxiliary kernel collections).
 
 ### `asusctl` commands
 
@@ -269,8 +275,12 @@ See [docs/PUREDARWIN.md](docs/PUREDARWIN.md) for QEMU details.
 
 - **Backend is `mock`:** no `AsusWMI` service or ACPI device; expected in QEMU
   without SSDT. `asusd` logs a warning and never panics.
-- **`pdkext load` fails with `0xdc008004`:** `pdkext` lacks the kext-collection
-  entitlement; use a signed loader or boot-KC embedding.
+- **`pdkext load` fails with `0xdc008004`:** `pdkext` or the helper lacks the
+  kext-collection entitlement (minimal image); use a signed loader/helper or
+  boot-KC embedding.
+- **`pdkext load` fails with `0xdc008006`:** the bundle ID is not in the loaded
+  boot or Aux KC; add `AsusWMI.kext` to
+  `/Library/KernelCollections/AuxiliaryKernelExtensions.kc` and reboot.
 - **`asusctl` cannot connect:** check that `asusd` uses the same `ASUSD_SOCKET`
   and the socket is writable.
 - **Config is not saved:** check permissions on `ASUSD_CONFIG_DIR`; a temp
@@ -289,9 +299,9 @@ See [docs/PUREDARWIN.md](docs/PUREDARWIN.md) for QEMU details.
 > Uninstalling removes system binaries, the launchd job, and the kext. Back up
 > `/usr/local/etc/asusd` and any custom configuration first. If you used
 > custom `PREFIX`, `EXT_DIR`, or `PLIST_DIR` values with `install.sh`, adjust
-> the paths below. A kext embedded in the boot kernel collection must be
-> removed from the collection and rebuilt/rebooted; it cannot be removed by
-> deleting the `.kext` directory alone.
+> the paths below. A kext in the boot or auxiliary kernel collection stays in
+> the loaded collection until unloaded or rebuilt/rebooted; deleting the
+> `.kext` directory alone does not unload it.
 
 Stop and remove the daemon and binaries:
 
@@ -301,20 +311,29 @@ sudo rm -f /Library/LaunchDaemons/org.asuslinux.asusd.plist
 sudo rm -f /usr/local/bin/asusd /usr/local/bin/asusctl
 ```
 
-Unload and remove `AsusWMI.kext`:
+Unload and remove `AsusWMI.kext` (PureDarwin has no `kextunload` or
+`pdkext unload`; `pdkext_unload` is the entitled helper from
+[docs/PUREDARWIN_KEXT.md](docs/PUREDARWIN_KEXT.md), optional and installed
+only if present in the release archive):
 
 ```sh
-sudo /usr/sbin/pdkext unload org.asuslinux.AsusWMI 2>/dev/null || true
+sudo /usr/local/sbin/pdkext_unload org.asuslinux.AsusWMI 2>/dev/null || true
 sudo rm -rf /System/Library/Extensions/AsusWMI.kext
 ```
+
+Also remove `org.asuslinux.AsusWMI` from `/etc/pdkext.load`, rebuild the
+auxiliary kernel collection if applicable, and reboot.
 
 Optional `PDBacklight.kext` module and its CLI:
 
 ```sh
-sudo /usr/sbin/pdkext unload org.asuslinux.PDBacklight 2>/dev/null || true
+sudo /usr/local/sbin/pdkext_unload org.asuslinux.PDBacklight 2>/dev/null || true
 sudo rm -rf /System/Library/Extensions/PDBacklight.kext
 sudo rm -f /usr/bin/pd-brightness
 ```
+
+Remove `org.asuslinux.PDBacklight` from `/etc/pdkext.load` and rebuild the
+kernel collection if it was embedded there.
 
 Optional configuration and logs (delete only if no longer needed):
 

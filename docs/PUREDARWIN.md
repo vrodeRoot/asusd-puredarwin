@@ -87,6 +87,9 @@ CPU temp/fan RPM with SSDT). Set `WITH_SSDT=0` to test the mock fallback. Build 
 The ACPI/WMI implementation lives in `kext/AsusWMI.kext`. On PureDarwin it
 binds `PDACPIPlatformExpert` and uses the uACPI API exported by
 `PDACPIPlatform.kext`, since `IOACPIPlatformDevice` nodes are not published.
-The QEMU harness embeds the kext in the boot kernel collection because the
-minimal image's `pdkext` lacks the kext-management entitlement. Build,
-install and verification details are in `docs/PUREDARWIN_KEXT.md`.
+Full PureDarwin images ship a signed `/usr/sbin/pdkext` and load out-of-tree
+kexts from an auxiliary kernel collection (`/Library/KernelCollections/
+AuxiliaryKernelExtensions.kc` plus `/etc/pdkext.load`). The minimal image's
+`pdkext` lacks the kext-management entitlement (`0xdc008004`), so the QEMU
+harness embeds the kext in the boot kernel collection instead. Build, install,
+unload and verification details are in `docs/PUREDARWIN_KEXT.md`.

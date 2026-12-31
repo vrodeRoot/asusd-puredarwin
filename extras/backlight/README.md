@@ -109,18 +109,23 @@ sudo chmod -R 755 /System/Library/Extensions/PDBacklight.kext
 > with `_BCL`/`_BCM`/`_BQC`, test from a local console, and keep a way to
 > reboot or recover if firmware behaves unexpectedly.
 
-Load it:
+PureDarwin loads kexts only from kernel collections, not directly from
+`/System/Library/Extensions`:
 
-```sh
-sudo kextload -v /System/Library/Extensions/PDBacklight.kext
-# PureDarwin's loader accepts a bundle identifier instead:
-sudo /usr/sbin/pdkext load org.asuslinux.PDBacklight
-```
+- **Full PureDarwin image:** add `PDBacklight.kext` to the auxiliary kernel
+  collection (`auxKexts = [ "PDBacklight.kext" ]` in the image's KC build),
+  install `/Library/KernelCollections/AuxiliaryKernelExtensions.kc`, add
+  `org.asuslinux.PDBacklight` to `/etc/pdkext.load`, and reboot. The signed
+  `/usr/sbin/pdkext` starts it through `pdkext boot`. `pdkext load
+  org.asuslinux.PDBacklight` only starts a kext already in a loaded collection;
+  otherwise it returns `0xdc008006`.
+- **Minimal PureDarwin image:** `/usr/sbin/pdkext` is unsigned and rejects
+  dynamic loads with `0xdc008004`; embed `PDBacklight.kext` in the boot kernel
+  collection with `kc-builder` alongside the other kexts (see
+  `docs/PUREDARWIN_KEXT.md`).
 
-On PureDarwin images where dynamic `pdkext load` is rejected with
-`0xdc008004`, embed `PDBacklight.kext` in the boot kernel collection with
-`kc-builder` alongside the other kexts (the same workaround used for
-`AsusWMI.kext`; see `docs/PUREDARWIN_KEXT.md`).
+Do not overwrite an existing Aux KC without including its other out-of-tree
+kexts; see `docs/PUREDARWIN_KEXT.md` for the full workflow and unload helper.
 
 ## Verify with `ioreg`
 
@@ -149,10 +154,16 @@ pd-brightness get
 
 ## Unload / remove
 
+PureDarwin has no `kextunload` and no `pdkext unload` subcommand. To unload a
+loaded kext, use the entitled `pdkext_unload` helper described in
+`docs/PUREDARWIN_KEXT.md`:
+
 ```sh
-sudo /usr/sbin/pdkext unload org.asuslinux.PDBacklight
-# or: sudo kextunload /System/Library/Extensions/PDBacklight.kext
+sudo /usr/local/sbin/pdkext_unload org.asuslinux.PDBacklight
 ```
 
-Remove `/System/Library/Extensions/PDBacklight.kext` and
-`/usr/bin/pd-brightness` to uninstall.
+Then remove `/System/Library/Extensions/PDBacklight.kext`,
+`/usr/bin/pd-brightness`, and `org.asuslinux.PDBacklight` from
+`/etc/pdkext.load`. If the kext is embedded in the boot or auxiliary kernel
+collection, rebuild that collection and reboot; deleting the bundle directory
+alone does not remove it from a loaded collection.

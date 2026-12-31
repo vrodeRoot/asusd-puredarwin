@@ -75,13 +75,32 @@ if [ "$SKIP_KEXT" != "1" ]; then
     chown -R root:wheel "$EXT_DIR/AsusWMI.kext"
     chmod -R 755 "$EXT_DIR/AsusWMI.kext"
     echo "[+] installed $EXT_DIR/AsusWMI.kext"
+    if [ -f "$TMP/pdkext_unload" ]; then
+        mkdir -p /usr/local/sbin
+        install -m 755 "$TMP/pdkext_unload" /usr/local/sbin/pdkext_unload
+        chown root:wheel /usr/local/sbin/pdkext_unload
+        echo "[+] installed /usr/local/sbin/pdkext_unload"
+    fi
     if [ -x /usr/sbin/pdkext ]; then
-        /usr/sbin/pdkext unload "$KEXT_NAME" >/dev/null 2>&1 || true
-        if /usr/sbin/pdkext load "$KEXT_NAME"; then
+        if output=$(/usr/sbin/pdkext load "$KEXT_NAME" 2>&1); then
+            echo "$output"
             echo "[+] loaded $KEXT_NAME"
         else
-            echo "[!] pdkext load failed. The minimal image rejects dynamic load (0xdc008004);" >&2
-            echo "    embed the kext in the boot kernel collection, or reboot if already embedded." >&2
+            echo "$output" >&2
+            case "$output" in
+                *0xdc008004*)
+                    echo "[!] pdkext lacks kext-collection-management entitlement (minimal image)." >&2
+                    echo "    Embed AsusWMI.kext in the boot kernel collection; see docs/PUREDARWIN_KEXT.md." >&2
+                    ;;
+                *0xdc008006*)
+                    echo "[!] $KEXT_NAME is not in the loaded kernel collection." >&2
+                    echo "    Add it to /Library/KernelCollections/AuxiliaryKernelExtensions.kc," >&2
+                    echo "    list it in /etc/pdkext.load, and reboot; see docs/PUREDARWIN_KEXT.md." >&2
+                    ;;
+                *)
+                    echo "[!] pdkext load failed; see docs/PUREDARWIN_KEXT.md." >&2
+                    ;;
+            esac
         fi
     else
         echo "[!] /usr/sbin/pdkext not found; kext copied but not loaded" >&2
