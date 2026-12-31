@@ -18,7 +18,7 @@ GUI и драйвер `AsusWMI.kext`.
 > Порт и документация написаны с помощью AI. Изменения требуют проверки
 > человеком на реальном железе.
 
-**Документация:** [TODO_PORT.md](TODO_PORT.md) · [TODO_KEXT.md](TODO_KEXT.md) · [TODO.md](TODO.md) · [Заметки порта](docs/PUREDARWIN.md) · [Руководство по kext](docs/PUREDARWIN_KEXT.md)
+**Документация:** [TODO.md](TODO.md) · [Заметки порта](docs/PUREDARWIN.md) · [Руководство по kext](docs/PUREDARWIN_KEXT.md)
 
 ## Проверка на реальном железе
 

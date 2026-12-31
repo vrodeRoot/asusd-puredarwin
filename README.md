@@ -18,7 +18,7 @@ Linux code is preserved; Darwin gets a non-GUI `asusd`/`asusctl` stack and the
 > This port and its documentation were written with AI assistance. Review and
 > test changes on real hardware.
 
-**Docs:** [TODO_PORT.md](TODO_PORT.md) · [TODO_KEXT.md](TODO_KEXT.md) · [TODO.md](TODO.md) · [Port notes](docs/PUREDARWIN.md) · [Kext guide](docs/PUREDARWIN_KEXT.md)
+**Docs:** [TODO.md](TODO.md) · [Port notes](docs/PUREDARWIN.md) · [Kext guide](docs/PUREDARWIN_KEXT.md)
 
 ## Real hardware verification
 
