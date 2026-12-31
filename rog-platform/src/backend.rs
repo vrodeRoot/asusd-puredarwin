@@ -1271,17 +1271,36 @@ pub mod darwin {
         }
     }
 
+    /// Find a published power source. macOS uses AppleSmartBattery;
+    /// PureDarwin publishes PDACPIBattery as an IOPMPowerSource subclass.
+    fn power_source_service() -> u32 {
+        let classes: [&[u8]; 3] = [
+            b"AppleSmartBattery\0",
+            b"PDACPIBattery\0",
+            b"IOPMPowerSource\0",
+        ];
+        for class in classes {
+            // SAFETY: class is NUL-terminated; matching is consumed by the call.
+            unsafe {
+                let matching = ffi::IOServiceMatching(class.as_ptr() as *const i8);
+                if matching.is_null() {
+                    continue;
+                }
+                let service = ffi::IOServiceGetMatchingService(0, matching);
+                if service != 0 {
+                    return service;
+                }
+            }
+        }
+        0
+    }
+
     /// Read battery properties directly through the IORegistry API.
-    /// Returns `None` when no AppleSmartBattery service exists (no battery).
+    /// Returns `None` when no power source service exists.
     fn smart_battery_props() -> Option<BatteryProps> {
         // SAFETY: every CF/IOKit object is checked and released.
         unsafe {
-            let matching =
-                ffi::IOServiceMatching(b"AppleSmartBattery\0".as_ptr() as *const i8);
-            if matching.is_null() {
-                return None;
-            }
-            let service = ffi::IOServiceGetMatchingService(0, matching);
+            let service = power_source_service();
             if service == 0 {
                 return None;
             }
@@ -1322,9 +1341,36 @@ pub mod darwin {
         let pct = (props.current.saturating_mul(100) / props.max.max(1)).min(100);
         if props.charging {
             format!("Charging ({pct}%)")
+        } else if props.external {
+            format!("Charged ({pct}%)")
         } else {
             format!("Discharging ({pct}%)")
         }
+    }
+
+    /// Read power-source properties with `ioreg`, trying the class names
+    /// used by macOS and PureDarwin.
+    fn ioreg_power_text() -> Option<String> {
+        for class in ["AppleSmartBattery", "PDACPIBattery", "IOPMPowerSource"] {
+            let output = std::process::Command::new("ioreg")
+                .args(["-r", "-c", class, "-d", "1"])
+                .output()
+                .ok()?;
+            if !output.status.success() {
+                continue;
+            }
+            let text = String::from_utf8_lossy(&output.stdout).into_owned();
+            if text.trim().is_empty() {
+                continue;
+            }
+            if text.contains("BatteryInstalled")
+                || text.contains("CurrentCapacity")
+                || text.contains("ExternalConnected")
+            {
+                return Some(text);
+            }
+        }
+        None
     }
 
     /// Read AC adapter state from the IORegistry, falling back to `ioreg`.
@@ -1332,14 +1378,7 @@ pub mod darwin {
         if let Some(props) = smart_battery_props() {
             return Some(props.external);
         }
-        let out = std::process::Command::new("ioreg")
-            .args(["-r", "-c", "AppleSmartBattery", "-d", "1"])
-            .output()
-            .ok()?;
-        if !out.status.success() {
-            return None;
-        }
-        let text = String::from_utf8_lossy(&out.stdout);
+        let text = ioreg_power_text()?;
         for line in text.lines() {
             if line.contains("ExternalConnected") {
                 if line.contains("Yes") || line.contains("= 1") || line.contains("= 0x1") {
@@ -1359,14 +1398,7 @@ pub mod darwin {
         if let Some(props) = smart_battery_props() {
             return Some((props.installed, battery_status_from(&props)));
         }
-        let output = std::process::Command::new("ioreg")
-            .args(["-r", "-c", "AppleSmartBattery", "-d", "1"])
-            .output()
-            .ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        let text = String::from_utf8_lossy(&output.stdout);
+        let text = ioreg_power_text()?;
         let installed = text.lines().any(|l| {
             let l = l.trim();
             l.contains("\"BatteryInstalled\" = Yes") || l.contains("\"BatteryInstalled\"=Yes")
@@ -1380,8 +1412,13 @@ pub mod darwin {
         let charging = text
             .lines()
             .any(|l| l.contains("\"IsCharging\" = Yes") || l.contains("\"IsCharging\"=Yes"));
+        let external = text.lines().any(|l| {
+            l.contains("\"ExternalConnected\" = Yes") || l.contains("\"ExternalConnected\"=Yes")
+        });
         let status = if charging {
             format!("Charging ({pct}%)")
+        } else if external {
+            format!("Charged ({pct}%)")
         } else {
             format!("Discharging ({pct}%)")
         };

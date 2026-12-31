@@ -99,7 +99,9 @@ impl Client {
 
     pub fn connect_path(path: &Path) -> Result<Self, IpcError> {
         let stream = UnixStream::connect(path)?;
-        stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+        // Some ASUS WMI writes (for example dgpu_disable) can block in
+        // firmware for more than 10 seconds before they return.
+        stream.set_read_timeout(Some(Duration::from_secs(60)))?;
         stream.set_write_timeout(Some(Duration::from_secs(5)))?;
         Ok(Self { stream, next_id: 1 })
     }

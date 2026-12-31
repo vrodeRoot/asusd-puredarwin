@@ -426,6 +426,9 @@ void AsusWMI::logDstsDiagnostics()
         ASUS_WMI_DEVID_THERMAL_CTRL,
         ASUS_WMI_DEVID_CPU_FAN_CTRL,
         ASUS_WMI_DEVID_GPU_FAN_CTRL,
+        ASUS_WMI_DEVID_MID_FAN_CTRL,
+        ASUS_WMI_DEVID_CPU_TEMP,
+        ASUS_WMI_DEVID_GPU_TEMP,
         ASUS_WMI_DEVID_KBD_BACKLIGHT,
         ASUS_WMI_DEVID_DGPU,
         ASUS_WMI_DEVID_GPU_MUX,
@@ -785,6 +788,9 @@ IOReturn AsusWMI::readSensorDev(uint32_t dev_id, uint32_t *out_value)
     if (ret != kIOReturnSuccess) {
         return ret;
     }
+    if (!(raw & kDstsPresence)) {
+        return kIOReturnUnsupported;
+    }
     if (out_value) {
         *out_value = raw;
     }
@@ -852,12 +858,32 @@ IOReturn AsusWMI::sensorsRead(uint32_t sensor_id, uint32_t *out_value)
     IOReturn ret = kIOReturnUnsupported;
 
     switch (sensor_id) {
-    case ASUS_WMI_SENSOR_CPU_TEMP:
+    case ASUS_WMI_SENSOR_CPU_TEMP: {
+        /* Newer ROG models report Celsius in 0x00120094. */
+        ret = readSensorDev(ASUS_WMI_DEVID_CPU_TEMP, &raw);
+        if (ret == kIOReturnSuccess) {
+            uint32_t v = raw & kDstsValueMask;
+            if (v <= 150u) {
+                *out_value = v * 1000u;
+                return kIOReturnSuccess;
+            }
+        }
+        /* Older models use THERMAL_CTRL in tenths of Kelvin. */
         ret = readSensorDev(ASUS_WMI_DEVID_THERMAL_CTRL, &raw);
         break;
+    }
     case ASUS_WMI_SENSOR_GPU_TEMP:
-        /* No safe, portable ASUS WMI DevID for GPU temperature. */
-        return kIOReturnUnsupported;
+        /* ROG models report GPU Celsius in 0x00120097. */
+        ret = readSensorDev(ASUS_WMI_DEVID_GPU_TEMP, &raw);
+        if (ret == kIOReturnSuccess) {
+            uint32_t v = raw & kDstsValueMask;
+            if (v > 150u) {
+                return kIOReturnUnsupported;
+            }
+            *out_value = v * 1000u;
+            return kIOReturnSuccess;
+        }
+        return ret;
     case ASUS_WMI_SENSOR_CPU_FAN_RPM:
         ret = readSensorDev(ASUS_WMI_DEVID_CPU_FAN_CTRL, &raw);
         break;
