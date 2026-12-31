@@ -35,6 +35,7 @@ struct DaemonState {
     aura: Mutex<Option<AuraEffect>>,
     aura_power: Mutex<Option<Value>>,
     hotkeys: Mutex<VecDeque<u32>>,
+    hid_aura: bool,
 }
 
 fn gpu_mode_name(code: u8) -> &'static str {
@@ -70,6 +71,14 @@ impl DaemonState {
             backend.board_name()
         );
 
+        // ROG Aura keyboards control backlight brightness through a HID
+        // feature report (Linux hid-asus), not through WMI.
+        let hid_aura = HidRaw::new("0")
+            .map(|hid| {
+                info!("ASUS Aura HID device present ({})", hid.prod_id());
+            })
+            .is_ok();
+
         let mut config = Config::new();
         config.read();
         let aura = config.aura_effect.clone();
@@ -79,6 +88,7 @@ impl DaemonState {
             aura: Mutex::new(aura),
             aura_power: Mutex::new(None),
             hotkeys: Mutex::new(VecDeque::new()),
+            hid_aura,
         };
 
         // Best-effort restore of the persisted charge limit. Never panic if the
@@ -113,6 +123,42 @@ impl DaemonState {
             cfg.write();
         }
         Ok(sent)
+    }
+
+    /// Set keyboard backlight brightness. On Aura HID laptops send the
+    /// Linux hid-asus feature report `5a ba c5 c4 <level>`; otherwise use
+    /// the platform backend (WMI / mock).
+    fn set_brightness_level(&self, level: u8) -> Result<(), String> {
+        if self.hid_aura {
+            // Aura HID brightness is write-only; remember the level in config.
+            let hid = HidRaw::new("0").map_err(|e| e.to_string())?;
+            let mut msg = vec![0u8; 64];
+            msg[0] = 0x5a;
+            msg[1] = 0xba;
+            msg[2] = 0xc5;
+            msg[3] = 0xc4;
+            msg[4] = level;
+            hid.write_bytes(&msg).map_err(|e| e.to_string())?;
+            info!("Keyboard brightness set to {level} via HID report 0x5a");
+        } else {
+            self.backend
+                .brightness_set(level)
+                .map_err(|e| e.to_string())?;
+        }
+        let mut cfg = self.config.lock().unwrap();
+        cfg.kbd_brightness = level;
+        cfg.write();
+        Ok(())
+    }
+
+    fn brightness_level(&self) -> Result<u8, String> {
+        if self.hid_aura {
+            return Ok(self.config.lock().unwrap().kbd_brightness);
+        }
+        match self.backend.brightness_get() {
+            Ok(level) => Ok(level),
+            Err(_) => Ok(self.config.lock().unwrap().kbd_brightness),
+        }
     }
 
     fn apply_aura_power(&self, power: &LaptopAuraPower, raw: Value) -> Result<bool, String> {
@@ -182,7 +228,7 @@ impl DaemonState {
                     "fan_rpms": self.backend.fan_rpms(),
                     "cpu_temp": self.backend.cpu_temp(),
                     "gpu_temp": self.backend.gpu_temp(),
-                    "brightness": self.backend.brightness_get().ok(),
+                    "brightness": self.brightness_level().ok(),
                     "gpu_mux": gpu_mode,
                     "gpu_mode": gpu_mode.map(gpu_mode_name),
                 }))
@@ -286,7 +332,7 @@ impl DaemonState {
                 Ok(json!({"ok": true, "sent": sent, "mock": !sent}))
             }
             "brightness_get" => {
-                let level = self.backend.brightness_get().map_err(|e| e.to_string())?;
+                let level = self.brightness_level()?;
                 Ok(json!(level))
             }
             "brightness_set" => {
@@ -298,9 +344,7 @@ impl DaemonState {
                 if level > 3 {
                     return Err("brightness must be 0..=3".into());
                 }
-                self.backend
-                    .brightness_set(level as u8)
-                    .map_err(|e| e.to_string())?;
+                self.set_brightness_level(level as u8)?;
                 Ok(json!(level))
             }
             "hotkey_pop" => {
@@ -314,6 +358,9 @@ impl DaemonState {
                 let list: Vec<Value> = attrs
                     .attributes()
                     .iter()
+                    // Hide read-only attributes that the hardware does not
+                    // report (for example egpu_connected without XG Mobile).
+                    .filter(|attr| !attr.read_only() || attr.current_value().is_ok())
                     .map(|attr| {
                         json!({
                             "name": attr.name(),

@@ -42,3 +42,4 @@ test_qemu.sh
 # Local real-hardware test image and its AI update instructions (never commit)
 /asusctl-hw.img
 /AI_HW_IMAGE.md
+/TODO_ETAP4.md

@@ -15,6 +15,10 @@ fn default_base_charge_limit() -> u8 {
     0
 }
 
+fn default_kbd_brightness() -> u8 {
+    2
+}
+
 #[derive(Default, Clone, Deserialize, Serialize, PartialEq)]
 pub struct Tuning {
     pub enabled: bool,
@@ -70,6 +74,10 @@ pub struct Config {
     /// Darwin: persisted profile tuning toggle.
     #[serde(default)]
     pub tuning_enabled: bool,
+    /// Darwin: keyboard backlight level (0..=3). Needed because Aura HID
+    /// brightness is write-only.
+    #[serde(default = "default_kbd_brightness")]
+    pub kbd_brightness: u8,
     /// Temporary state for AC/Batt
     #[serde(skip)]
     pub last_power_plugged: u8,
@@ -128,6 +136,7 @@ impl Default for Config {
             xgm_led_enabled: Default::default(),
             aura_effect: None,
             tuning_enabled: false,
+            kbd_brightness: default_kbd_brightness(),
         }
     }
 }
@@ -214,6 +223,7 @@ impl From<Config611> for Config {
             xgm_led_enabled: Default::default(),
             aura_effect: None,
             tuning_enabled: false,
+            kbd_brightness: default_kbd_brightness(),
         };
 
         config.ac_profile_tunings = c.ac_profile_tunings;
@@ -289,6 +299,7 @@ impl From<Config601> for Config {
             xgm_led_enabled: Default::default(),
             aura_effect: None,
             tuning_enabled: false,
+            kbd_brightness: default_kbd_brightness(),
         }
     }
 }

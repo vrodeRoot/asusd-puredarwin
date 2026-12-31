@@ -140,7 +140,12 @@ static inline bool asus_wmi_value_valid_for_dev(uint32_t dev_id, uint32_t value)
         return asus_wmi_profile_valid(value);
     }
     if (dev_id == ASUS_WMI_DEVID_KBD_BACKLIGHT) {
-        return value <= 3u;
+        /* DEVS accepts a plain level or Linux's 0x80 | level form. */
+        uint32_t level = value & 0x7Fu;
+        if (level > 3u) {
+            return false;
+        }
+        return value <= 3u || (value & 0x80u) == 0x80u;
     }
     if (dev_id == ASUS_WMI_DEVID_GPU_MUX ||
         dev_id == ASUS_WMI_DEVID_GPU_MUX_VIVO ||

@@ -46,45 +46,46 @@ DefinitionBlock ("", "SSDT", 2, "ASUS", "WMITEST", 1)
                     /* Battery charge limit: 0x00120057 */
                     If (LEqual (Local0, 0x00120057))
                     {
-                        Return (BATL)
+                        Return (Or (0x00010000, BATL))
                     }
                     /* Platform profile: 0x00120075, fallback 0x00110019 */
                     If (LEqual (Local0, 0x00120075) || LEqual (Local0, 0x00110019))
                     {
-                        Return (PROF)
+                        Return (Or (0x00010000, PROF))
                     }
                     /* Thermal control: tenths of Kelvin (3001 = 27 C) */
                     If (LEqual (Local0, 0x00110011))
                     {
-                        Return (3001)
+                        Return (Or (0x00010000, 3001))
                     }
+                    /* Fan speed in units of 100 RPM (25 = 2500 RPM). */
                     If (LEqual (Local0, 0x00110013))
                     {
-                        Return (2500)
+                        Return (Or (0x00010000, 25))
                     }
                     If (LEqual (Local0, 0x00110014))
                     {
-                        Return (2600)
+                        Return (Or (0x00010000, 26))
                     }
                     If (LEqual (Local0, 0x00090016) || LEqual (Local0, 0x00090026))
                     {
-                        Return (MUXM)
+                        Return (Or (0x00010000, MUXM))
                     }
                     If (LEqual (Local0, 0x00090020) || LEqual (Local0, 0x00090120))
                     {
-                        Return (DGDS)
+                        Return (Or (0x00010000, DGDS))
                     }
                     If (LEqual (Local0, 0x00050011) || LEqual (Local0, 0x00050012))
                     {
-                        Return (BLVL)
+                        Return (Or (0x00010000, BLVL))
                     }
                     If (LEqual (Local0, 0x00050021))
                     {
-                        Return (KBL)
+                        Return (Or (0x00010000, KBL))
                     }
                     If (LEqual (Local0, 0x00090018))
                     {
-                        Return (Zero)
+                        Return (0x00010000)
                     }
                     Return (0xFFFFFFFE)
                 }
@@ -97,7 +98,7 @@ DefinitionBlock ("", "SSDT", 2, "ASUS", "WMITEST", 1)
                         If (LAnd (LGreaterEqual (Local1, 40), LLessEqual (Local1, 100)))
                         {
                             BATL = Local1
-                            Return (Zero)
+                            Return (One)
                         }
                         Return (0xFFFFFFFE)
                     }
@@ -106,16 +107,17 @@ DefinitionBlock ("", "SSDT", 2, "ASUS", "WMITEST", 1)
                         If (LLessEqual (Local1, 2))
                         {
                             PROF = Local1
-                            Return (Zero)
+                            Return (One)
                         }
                         Return (0xFFFFFFFE)
                     }
                     If (LEqual (Local0, 0x00050021))
                     {
-                        If (LLessEqual (Local1, 3))
+                        /* Linux writes 0x80 | level to enable the backlight. */
+                        If (LLessEqual (And (Local1, 0x7F), 3))
                         {
-                            KBL = Local1
-                            Return (Zero)
+                            KBL = And (Local1, 0x7F)
+                            Return (One)
                         }
                         Return (0xFFFFFFFE)
                     }
@@ -124,7 +126,7 @@ DefinitionBlock ("", "SSDT", 2, "ASUS", "WMITEST", 1)
                         If (LLessEqual (Local1, 1))
                         {
                             MUXM = Local1
-                            Return (Zero)
+                            Return (One)
                         }
                         Return (0xFFFFFFFE)
                     }
@@ -133,7 +135,7 @@ DefinitionBlock ("", "SSDT", 2, "ASUS", "WMITEST", 1)
                         If (LLessEqual (Local1, 1))
                         {
                             DGDS = Local1
-                            Return (Zero)
+                            Return (One)
                         }
                         Return (0xFFFFFFFE)
                     }

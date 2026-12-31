@@ -70,6 +70,7 @@ private:
     bool probeACPIDevice(IOService *provider);
     IOReturn detectDstsMethod();
     void detectProfileDevId();
+    void logDstsDiagnostics();
     IOReturn readSensorDev(uint32_t dev_id, uint32_t *out_value);
     IOReturn convertSensor(uint32_t sensor_id, uint32_t raw, uint32_t *out_value);
 

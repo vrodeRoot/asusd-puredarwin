@@ -24,6 +24,47 @@ static uint32_t read_le32(const uint8_t *p)
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
+/* DSTS values carry a presence bit and a 16-bit payload (Linux asus-wmi). */
+static constexpr uint32_t kDstsPresence = 0x00010000u;
+static constexpr uint32_t kDstsValueMask = 0x0000FFFFu;
+
+static bool asus_wmi_value_unsupported(uint32_t value)
+{
+    return value == ASUS_WMI_UNSUPPORTED_METHOD || value == 0xFFFFFFFFu;
+}
+
+/* Map the raw DSTS profile value to Balanced=0, Performance=1, Quiet=2. */
+static bool asus_wmi_profile_from_raw(uint32_t dev_id, uint32_t raw, uint32_t *out)
+{
+    uint32_t v = raw & kDstsValueMask;
+    if (dev_id == ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY_VIVO) {
+        switch (v) {
+        case 0: v = ASUS_WMI_PROFILE_BALANCED; break;   /* default */
+        case 1: v = ASUS_WMI_PROFILE_QUIET; break;      /* silent */
+        case 2: v = ASUS_WMI_PROFILE_PERFORMANCE; break; /* overboost */
+        default: return false;
+        }
+    }
+    if (v >= ASUS_WMI_PROFILE_COUNT) {
+        return false;
+    }
+    *out = v;
+    return true;
+}
+
+static uint32_t asus_wmi_profile_to_raw(uint32_t dev_id, uint32_t profile)
+{
+    if (dev_id == ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY_VIVO) {
+        switch (profile) {
+        case ASUS_WMI_PROFILE_BALANCED: return 0;
+        case ASUS_WMI_PROFILE_PERFORMANCE: return 2;
+        case ASUS_WMI_PROFILE_QUIET: return 1;
+        default: return profile;
+        }
+    }
+    return profile;
+}
+
 bool AsusWMI::init(OSDictionary *dictionary)
 {
     if (!IOService::init(dictionary)) {
@@ -217,7 +258,7 @@ IOReturn AsusWMI::callWMNBUACPI(uint32_t method_id, uint32_t dev_id,
     if (status != 0) {
         return kIOReturnUnsupported;
     }
-    if ((uint32_t)value == ASUS_WMI_UNSUPPORTED_METHOD) {
+    if (asus_wmi_value_unsupported((uint32_t)value)) {
         return kIOReturnUnsupported;
     }
     if (out_result) {
@@ -310,7 +351,7 @@ IOReturn AsusWMI::callWMNBLocked(uint32_t method_id, uint32_t dev_id,
     }
     OSSafeReleaseNULL(result);
 
-    if (!haveValue || value == ASUS_WMI_UNSUPPORTED_METHOD) {
+    if (!haveValue || asus_wmi_value_unsupported(value)) {
         return kIOReturnUnsupported;
     }
     if (out_result) {
@@ -367,11 +408,34 @@ void AsusWMI::detectProfileDevId()
     _profileSupported = false;
     for (unsigned int i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
         uint32_t value = 0;
-        if (callWMNB(_dstsMethodId, candidates[i], 0, &value) == kIOReturnSuccess) {
+        if (callWMNB(_dstsMethodId, candidates[i], 0, &value) == kIOReturnSuccess &&
+            (value & kDstsPresence)) {
             _profileDevId = candidates[i];
             _profileSupported = true;
             return;
         }
+    }
+}
+
+void AsusWMI::logDstsDiagnostics()
+{
+    static const uint32_t ids[] = {
+        ASUS_WMI_DEVID_RSOC,
+        ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY,
+        ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY_VIVO,
+        ASUS_WMI_DEVID_THERMAL_CTRL,
+        ASUS_WMI_DEVID_CPU_FAN_CTRL,
+        ASUS_WMI_DEVID_GPU_FAN_CTRL,
+        ASUS_WMI_DEVID_KBD_BACKLIGHT,
+        ASUS_WMI_DEVID_DGPU,
+        ASUS_WMI_DEVID_GPU_MUX,
+        ASUS_WMI_DEVID_GPU_MUX_VIVO,
+        ASUS_WMI_DEVID_EGPU_CONNECTED,
+    };
+    for (unsigned int i = 0; i < sizeof(ids) / sizeof(ids[0]); i++) {
+        uint32_t raw = 0;
+        IOReturn ret = callWMNB(_dstsMethodId, ids[i], 0, &raw);
+        IOLog("AsusWMI: DSTS 0x%x ret=0x%x raw=0x%x\n", ids[i], ret, raw);
     }
 }
 
@@ -412,6 +476,7 @@ bool AsusWMI::completeStart()
     detectProfileDevId();
     IOLog("AsusWMI: profile support=%u dev_id=0x%x\n",
           _profileSupported ? 1u : 0u, _profileDevId);
+    logDstsDiagnostics();
 
     registerService();
     return true;
@@ -605,20 +670,35 @@ IOReturn AsusWMI::getStatus(uint32_t dev_id, uint32_t *out_status)
     if (!asus_wmi_dev_allowed(dev_id)) {
         return kIOReturnBadArgument;
     }
-    uint32_t value = 0;
-    IOReturn ret = callWMNB(_dstsMethodId, dev_id, 0, &value);
+    uint32_t raw = 0;
+    IOReturn ret = callWMNB(_dstsMethodId, dev_id, 0, &raw);
     if (ret != kIOReturnSuccess) {
         return ret;
     }
-    if (dev_id == ASUS_WMI_DEVID_RSOC && !asus_wmi_charge_limit_valid(value)) {
-        /* Firmware can return 0 or status bits when the feature is absent. */
+    if (!(raw & kDstsPresence)) {
         return kIOReturnUnsupported;
     }
-    if (dev_id == ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY ||
-        dev_id == ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY_VIVO) {
-        if (!asus_wmi_profile_valid(value)) {
+
+    uint32_t value = raw & kDstsValueMask;
+    if (dev_id == ASUS_WMI_DEVID_RSOC) {
+        if (!asus_wmi_charge_limit_valid(value)) {
             return kIOReturnUnsupported;
         }
+    } else if (dev_id == ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY ||
+               dev_id == ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY_VIVO) {
+        if (!asus_wmi_profile_from_raw(dev_id, raw, &value)) {
+            return kIOReturnUnsupported;
+        }
+    } else if (dev_id == ASUS_WMI_DEVID_GPU_MUX ||
+               dev_id == ASUS_WMI_DEVID_GPU_MUX_VIVO ||
+               dev_id == ASUS_WMI_DEVID_DGPU ||
+               dev_id == ASUS_WMI_DEVID_GPU_MODE ||
+               dev_id == ASUS_WMI_DEVID_EGPU_CONNECTED ||
+               dev_id == ASUS_WMI_DEVID_EGPU) {
+        if (raw & ASUS_WMI_DSTS_UNKNOWN_BIT) {
+            return kIOReturnUnsupported;
+        }
+        value = raw & ASUS_WMI_DSTS_STATUS_BIT;
     }
     *out_status = value;
     return kIOReturnSuccess;
@@ -629,7 +709,16 @@ IOReturn AsusWMI::setChargeLimit(uint32_t limit)
     if (!asus_wmi_charge_limit_valid(limit)) {
         return kIOReturnBadArgument;
     }
-    return callWMNB(ASUS_WMI_METHODID_DEVS, ASUS_WMI_DEVID_RSOC, limit, nullptr);
+    uint32_t result = 0;
+    IOReturn ret = callWMNB(ASUS_WMI_METHODID_DEVS, ASUS_WMI_DEVID_RSOC,
+                            limit, &result);
+    if (ret != kIOReturnSuccess) {
+        return ret;
+    }
+    if (result != 1u) {
+        return kIOReturnError;
+    }
+    return kIOReturnSuccess;
 }
 
 IOReturn AsusWMI::profileGet(uint32_t *out_profile)
@@ -651,7 +740,8 @@ IOReturn AsusWMI::profileSet(uint32_t profile)
     if (!_profileSupported || _profileDevId == 0) {
         return kIOReturnUnsupported;
     }
-    return callWMNB(ASUS_WMI_METHODID_DEVS, _profileDevId, profile, nullptr);
+    uint32_t raw = asus_wmi_profile_to_raw(_profileDevId, profile);
+    return callWMNB(ASUS_WMI_METHODID_DEVS, _profileDevId, raw, nullptr);
 }
 
 IOReturn AsusWMI::setKbdBacklight(uint32_t level)
@@ -659,8 +749,9 @@ IOReturn AsusWMI::setKbdBacklight(uint32_t level)
     if (!asus_wmi_value_valid_for_dev(ASUS_WMI_DEVID_KBD_BACKLIGHT, level)) {
         return kIOReturnBadArgument;
     }
+    /* Linux asus-wmi sets bit 7 together with the level (0x80 | level). */
     return callWMNB(ASUS_WMI_METHODID_DEVS, ASUS_WMI_DEVID_KBD_BACKLIGHT,
-                    level, nullptr);
+                    0x80u | (level & 0x7Fu), nullptr);
 }
 
 IOReturn AsusWMI::setDev(uint32_t dev_id, uint32_t value)
@@ -671,33 +762,57 @@ IOReturn AsusWMI::setDev(uint32_t dev_id, uint32_t value)
     if (!asus_wmi_value_valid_for_dev(dev_id, value)) {
         return kIOReturnBadArgument;
     }
-    return callWMNB(ASUS_WMI_METHODID_DEVS, dev_id, value, nullptr);
+    uint32_t result = 0;
+    IOReturn ret = callWMNB(ASUS_WMI_METHODID_DEVS, dev_id, value, &result);
+    if (ret != kIOReturnSuccess) {
+        return ret;
+    }
+    if (dev_id == ASUS_WMI_DEVID_GPU_MUX ||
+        dev_id == ASUS_WMI_DEVID_GPU_MUX_VIVO) {
+        if (result != 1u) {
+            return kIOReturnError;
+        }
+    } else if (result > 1u) {
+        return kIOReturnError;
+    }
+    return kIOReturnSuccess;
 }
 
 IOReturn AsusWMI::readSensorDev(uint32_t dev_id, uint32_t *out_value)
 {
-    return callWMNB(_dstsMethodId, dev_id, 0, out_value);
+    uint32_t raw = 0;
+    IOReturn ret = callWMNB(_dstsMethodId, dev_id, 0, &raw);
+    if (ret != kIOReturnSuccess) {
+        return ret;
+    }
+    if (out_value) {
+        *out_value = raw;
+    }
+    return kIOReturnSuccess;
 }
 
 IOReturn AsusWMI::convertSensor(uint32_t sensor_id, uint32_t raw, uint32_t *out_value)
 {
     switch (sensor_id) {
     case ASUS_WMI_SENSOR_CPU_TEMP: {
-        /* THERMAL_CTRL reports tenths of Kelvin. Return millidegrees C. */
-        if (raw < 2731u) {
+        /* THERMAL_CTRL reports tenths of Kelvin in the low 16 bits. */
+        uint32_t v = raw & kDstsValueMask;
+        if (v < 2731u) {
             return kIOReturnUnsupported;
         }
-        uint32_t milliC = (raw - 2731u) * 100u;
-        *out_value = milliC;
+        *out_value = (v - 2731u) * 100u;
         return kIOReturnSuccess;
     }
     case ASUS_WMI_SENSOR_CPU_FAN_RPM:
-    case ASUS_WMI_SENSOR_GPU_FAN_RPM:
-        if (raw > 30000u) {
+    case ASUS_WMI_SENSOR_GPU_FAN_RPM: {
+        /* FAN_CTRL reports units of 100 RPM. */
+        uint32_t v = raw & kDstsValueMask;
+        if (v > 300u) {
             return kIOReturnUnsupported;
         }
-        *out_value = raw;
+        *out_value = v * 100u;
         return kIOReturnSuccess;
+    }
     case ASUS_WMI_SENSOR_GPU_MUX:
         *out_value = raw & 0x1u;
         return kIOReturnSuccess;
@@ -711,9 +826,18 @@ IOReturn AsusWMI::convertSensor(uint32_t sensor_id, uint32_t raw, uint32_t *out_
     case ASUS_WMI_SENSOR_BRIGHTNESS:
         *out_value = raw & ASUS_WMI_DSTS_BRIGHTNESS_MASK;
         return kIOReturnSuccess;
-    case ASUS_WMI_SENSOR_KBD_BACKLIGHT:
-        *out_value = raw & 0x3u;
+    case ASUS_WMI_SENSOR_KBD_BACKLIGHT: {
+        uint32_t v = raw & kDstsValueMask;
+        if (v == 0x8000u) {
+            v = 0;
+        }
+        v &= 0x7u;
+        if (v > 3u) {
+            return kIOReturnUnsupported;
+        }
+        *out_value = v;
         return kIOReturnSuccess;
+    }
     default:
         return kIOReturnUnsupported;
     }
