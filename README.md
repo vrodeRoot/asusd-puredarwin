@@ -1,5 +1,10 @@
 # asusctl for PureDarwin (XNU x86_64)
 
+[![License: MPL 2.0](https://img.shields.io/badge/license-MPL--2.0-blue.svg)](LICENSE)
+[![Platform: PureDarwin x86_64](https://img.shields.io/badge/platform-PureDarwin%20x86__64-lightgrey.svg)](docs/PUREDARWIN.md)
+[![Language: Rust](https://img.shields.io/badge/language-Rust-orange.svg)](https://www.rust-lang.org/)
+[![Kext: AsusWMI](https://img.shields.io/badge/kext-AsusWMI-success.svg)](docs/PUREDARWIN_KEXT.md)
+
 [English](README.md) | [Русский](README.ru.md)
 
 PureDarwin port of [`OpenGamingCollective/asusctl`](https://github.com/OpenGamingCollective/asusctl).
