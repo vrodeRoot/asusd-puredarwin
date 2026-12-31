@@ -73,7 +73,7 @@ embedded in the boot kernel collection.
 | Fan RPM | Verified | `info` shows the middle fan changing between 0, 200 and 2400 RPM through WMI `0x00110014`; `0x00110031` is absent |
 | GPU temperature | Not present on this laptop | DSTS for `0x00120097` has no presence bit, so no value is shown |
 | GPU mode read (`info`, `armoury get`) | Verified | `info` shows `Optimus` / MUX `0`; `dgpu_disable = 0` is read from WMI `0x00090020`; MUX DevIDs are absent, so `gpu_mux_mode` uses the saved value |
-| GPU mode write (`armoury set dgpu_disable`) | Needs recheck | `dgpu_disable 1` hit the old 10-second IPC timeout; the timeout is now 60 seconds and needs a check on the laptop |
+| GPU mode write (`armoury set dgpu_disable`) | Verified | `dgpu_disable 1` and back to `0` both succeed with the 60-second IPC timeout; the CLI prints the reboot note; the effect after a reboot is not checked |
 | `egpu_connected` | Not present | Read-only attribute is absent without an XG Mobile; `armoury list` hides it |
 | Hotkeys | Needs check | Push notifications are enabled; key events are not tested yet |
 
@@ -180,8 +180,8 @@ AniMe Matrix, Slash LED bar, SCSI LEDs, XG Mobile LEDs (explicit unsupported
 stubs with tests), TDP/PPT attributes, and real-hardware kext loading without
 the boot-KC workaround. Real-hardware Aura lighting, keyboard backlight
 brightness, profiles, battery status and charge limit, CPU temperature, fan
-RPM, GPU-mode reads and `dgpu_disable` read are verified. The `dgpu_disable`
-write and hotkey push events still need checks on hardware; see
+RPM, GPU-mode reads and `dgpu_disable` read/write are verified. The effect of
+`dgpu_disable` after a reboot and hotkey push events still need checks on hardware; see
 [Real hardware verification](#real-hardware-verification) and [TODO.md](TODO.md).
 
 ### `asusctl` commands on Darwin
