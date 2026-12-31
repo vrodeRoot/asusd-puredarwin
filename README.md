@@ -88,6 +88,32 @@ chown root:wheel /Library/LaunchDaemons/org.asuslinux.asusd.plist
 launchctl load -w /Library/LaunchDaemons/org.asuslinux.asusd.plist
 ```
 
+## Optional internal-display backlight module
+
+Internal display backlight via ACPI (`_BCL`/`_BQC`/`_BCM`) is a separate
+optional module in `extras/backlight/`. The default build and install do not
+touch it, and `asusd`, `asusctl`, and `AsusWMI.kext` are unchanged.
+
+- `PDBacklight.kext` — `IOService` driver and minimal `PDBacklightUserClient`;
+  does not use `AppleBacklightDisplay`.
+- `pd-brightness` — CLI with `get`, `set <0-100>`, `up`, `down` (step 10%).
+- Matches `IOACPIPlatformDevice` (`LCD`, `LCD0`, `PNLF`, generic ACPI) and
+  falls back to the uACPI namespace on PureDarwin (`PDACPIPlatformExpert`).
+- `_BCL` AC/battery and supported levels are merged, sorted, and deduplicated;
+  user space maps percentages `0..100` to the nearest supported raw level.
+- Requires `_BCL`/`_BCM`/`_BQC`; missing methods make the driver refuse cleanly
+  with no panic or service registration.
+- `GetInfo` is allowed without privileges; `SetPercent` requires root.
+
+```sh
+make extra-backlight               # build kext and pd-brightness
+make -C extras/backlight test      # host-side brightness level tests
+sudo make install-extra-backlight  # install kext and /usr/bin/pd-brightness
+```
+
+Details, `kextload`/`pdkext load`, and `ioreg` verification:
+[extras/backlight/README.md](extras/backlight/README.md).
+
 ## Supported controls
 
 - **Charge limit:** WMI `0x00120057`, range `40..=100`.
@@ -138,6 +164,7 @@ asusctl --- JSON / Unix socket (rog-ipc) ---> asusd
 | `rog-platform/src/hid_raw.rs` | Linux hidraw and Darwin `IOHIDDevice` + user-client fallback |
 | `dmi-id/` | Linux sysfs and Darwin `sysctl`/`ioreg` |
 | `kext/` | `AsusWMI.kext` source, build files, test SSDT |
+| `extras/backlight/` | Optional `PDBacklight.kext` and `pd-brightness` module |
 | `docs/PUREDARWIN.md`, `docs/PUREDARWIN_KEXT.md` | Port notes and kext guide |
 
 ## Configuration and IPC
@@ -165,11 +192,15 @@ cargo check --target x86_64-apple-darwin \
   -p dmi_id -p rog_aura -p rog_anime -p rog_slash -p rog_profiles \
   -p rog_platform -p asusd -p asusctl
 cd kext && make bundle check test
+make extra-backlight && make -C extras/backlight test
 ```
 
 Linux host checks need `libudev` development files. QEMU kext end-to-end
 testing is described in [docs/PUREDARWIN_KEXT.md](docs/PUREDARWIN_KEXT.md).
-See [docs/PUREDARWIN.md](docs/PUREDARWIN.md) for QEMU details.
+See [docs/PUREDARWIN.md](docs/PUREDARWIN.md) for QEMU details. The repository
+git hooks run `cargo fmt --check` and a workspace build; if `libudev.pc` is
+missing or pre-existing files fail `rustfmt`, use `--no-verify` on local
+`git commit`/`git push`.
 
 ## Troubleshooting
 
@@ -183,6 +214,11 @@ See [docs/PUREDARWIN.md](docs/PUREDARWIN.md) for QEMU details.
   directory is used as fallback.
 - **Aura or brightness does not change:** run `scripts/hid_diag.sh` and check
   `/var/log/asusctl-hid-diag.txt`. Use `ASUSD_HID_DRY_RUN=1` to inspect reports.
+- **`pd-brightness` cannot find `PDBacklight` or returns permission error:**
+  check `ioreg` and `dmesg` as described in
+  [extras/backlight/README.md](extras/backlight/README.md); `set`/`up`/`down`
+  require root, and a QEMU machine without `_BCL`/`_BCM`/`_BQC` will not load
+  the driver.
 
 ## Upstream and license
 

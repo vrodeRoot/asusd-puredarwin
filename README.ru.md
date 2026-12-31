@@ -88,6 +88,33 @@ chown root:wheel /Library/LaunchDaemons/org.asuslinux.asusd.plist
 launchctl load -w /Library/LaunchDaemons/org.asuslinux.asusd.plist
 ```
 
+## Опциональный модуль подсветки встроенного дисплея
+
+Подсветка встроенного дисплея через ACPI (`_BCL`/`_BQC`/`_BCM`) вынесена в
+отдельный опциональный модуль `extras/backlight/`. Сборка и установка по
+умолчанию его не затрагивают; `asusd`, `asusctl` и `AsusWMI.kext` не меняются.
+
+- `PDBacklight.kext` — драйвер `IOService` и минимальный
+  `PDBacklightUserClient`; не использует `AppleBacklightDisplay`.
+- `pd-brightness` — CLI: `get`, `set <0-100>`, `up`, `down` (шаг 10%).
+- Привязка к `IOACPIPlatformDevice` (`LCD`, `LCD0`, `PNLF`, generic ACPI) и
+  fallback на uACPI namespace в PureDarwin (`PDACPIPlatformExpert`).
+- Уровни AC/battery и supported из `_BCL` объединяются, сортируются и
+  дедуплицируются; проценты `0..100` маппятся на ближайший поддерживаемый raw
+  level.
+- Требуются `_BCL`/`_BCM`/`_BQC`; без них драйвер чисто отказывается
+  загружаться без паники и без регистрации сервиса.
+- `GetInfo` доступен без привилегий; `SetPercent` требует root.
+
+```sh
+make extra-backlight               # собрать kext и pd-brightness
+make -C extras/backlight test      # тесты логики уровней на хосте
+sudo make install-extra-backlight  # установить kext и /usr/bin/pd-brightness
+```
+
+Детали, `kextload`/`pdkext load` и проверка через `ioreg`:
+[extras/backlight/README.md](extras/backlight/README.md).
+
 ## Поддерживаемые функции
 
 - **Лимит заряда:** WMI `0x00120057`, диапазон `40..=100`.
@@ -139,6 +166,7 @@ asusctl --- JSON / Unix socket (rog-ipc) ---> asusd
 | `rog-platform/src/hid_raw.rs` | Linux hidraw и Darwin `IOHIDDevice` + user-client fallback |
 | `dmi-id/` | Linux sysfs и Darwin `sysctl`/`ioreg` |
 | `kext/` | Исходники `AsusWMI.kext`, сборка, тестовая SSDT |
+| `extras/backlight/` | Опциональные `PDBacklight.kext` и `pd-brightness` |
 | `docs/PUREDARWIN.md`, `docs/PUREDARWIN_KEXT.md` | Заметки порта и руководство по kext |
 
 ## Конфигурация и IPC
@@ -166,11 +194,15 @@ cargo check --target x86_64-apple-darwin \
   -p dmi_id -p rog_aura -p rog_anime -p rog_slash -p rog_profiles \
   -p rog_platform -p asusd -p asusctl
 cd kext && make bundle check test
+make extra-backlight && make -C extras/backlight test
 ```
 
 Для проверок на Linux нужны dev-файлы `libudev`. Сквозной QEMU-тест kext
 описан в [docs/PUREDARWIN_KEXT.md](docs/PUREDARWIN_KEXT.md). Детали QEMU —
-в [docs/PUREDARWIN.md](docs/PUREDARWIN.md).
+в [docs/PUREDARWIN.md](docs/PUREDARWIN.md). Git-хуки репозитория запускают
+`cargo fmt --check` и сборку workspace; если нет `libudev.pc` или старые файлы
+не проходят `rustfmt`, используйте `--no-verify` для локальных `git commit` и
+`git push`.
 
 ## Решение проблем
 
@@ -185,6 +217,11 @@ cd kext && make bundle check test
 - **Aura или яркость не меняются:** запустите `scripts/hid_diag.sh` и
   проверьте `/var/log/asusctl-hid-diag.txt`. Для просмотра отчётов без
   устройства задайте `ASUSD_HID_DRY_RUN=1`.
+- **`pd-brightness` не находит `PDBacklight` или возвращает ошибку прав:**
+  проверьте `ioreg` и `dmesg` по
+  [extras/backlight/README.md](extras/backlight/README.md). Для
+  `set`/`up`/`down` нужен root; в QEMU без `_BCL`/`_BCM`/`_BQC` драйвер не
+  загрузится.
 
 ## Upstream и лицензия
 
