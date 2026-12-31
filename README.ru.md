@@ -7,9 +7,13 @@
 
 [English](README.md) | [Русский](README.ru.md)
 
+## О проекте
+
 Порт [`OpenGamingCollective/asusctl`](https://github.com/OpenGamingCollective/asusctl)
 на PureDarwin. Код Linux сохранён; для Darwin добавлены `asusd`/`asusctl` без
-GUI и драйвер `AsusWMI.kext`.
+GUI, драйвер `AsusWMI.kext` и опциональный модуль `PDBacklight.kext` для
+подсветки встроенного дисплея. Если железа или kext нет, `asusd` пишет
+предупреждение и переходит в mock-режим.
 
 > **Статус:** реализовано и проверено в QEMU с тестовой ACPI SSDT и на реальном
 > ASUS-ноутбуке (Ryzen 7 4800H, Aura HID `0b05:1866`). На железе работают:
@@ -19,11 +23,27 @@ GUI и драйвер `AsusWMI.kext`.
 > Динамическая загрузка `pdkext load` в минимальном образе отклоняется
 > (`0xdc008004`, нет entitlement); в тестовом образе kext встроен в boot-KC.
 
-> [!NOTE]
-> Порт и документация написаны с помощью AI. Изменения требуют проверки
-> человеком на реальном железе.
+> [!WARNING]
+> Порт, его kext-драйверы и документация написаны с помощью AI. Проверяйте
+> исходники, устанавливайте только доверенные релизные файлы и тестируйте на
+> реальном железе. Kexts работают с правами ядра, а запись через `_BCM`/WMI
+> может менять состояние оборудования.
 
 **Документация:** [TODO.md](TODO.md) · [Заметки порта](docs/PUREDARWIN.md) · [Руководство по kext](docs/PUREDARWIN_KEXT.md)
+
+## Оглавление
+
+- [О проекте](#о-проекте)
+- [Проверка на реальном железе](#проверка-на-реальном-железе)
+- [Быстрый старт](#быстрый-старт)
+- [Опциональный модуль подсветки встроенного дисплея](#опциональный-модуль-подсветки-встроенного-дисплея)
+- [Поддерживаемые функции](#поддерживаемые-функции)
+- [Архитектура](#архитектура)
+- [Конфигурация и IPC](#конфигурация-и-ipc)
+- [Тестирование](#тестирование)
+- [Решение проблем](#решение-проблем)
+- [Удаление](#удаление)
+- [Upstream и лицензия](#upstream-и-лицензия)
 
 ## Проверка на реальном железе
 
@@ -47,16 +67,53 @@ ASUS Ryzen 7 4800H (2026-12-31), boot-KC образ с `AsusWMI.kext`:
 
 ## Быстрый старт
 
-Установка релиза с GitHub на PureDarwin:
+> [!CAUTION]
+> `install.sh` изменяет `/usr/local/bin`, `/System/Library/Extensions` и
+> `/Library/LaunchDaemons`, загружает `AsusWMI.kext` и root-задачу launchd.
+> Не запускайте непроверенный скрипт через `curl | sudo sh`. Сначала
+> скачайте и просмотрите `install.sh`, предпочитайте закреплённый релиз и
+> сохраните резервную копию `/usr/local/etc/asusd` и текущей kext collection.
+
+### Установка из GitHub-релиза
+
+`install.sh` работает только в PureDarwin (Darwin), требует root и по
+умолчанию ставит последний релиз. Он устанавливает `asusd`/`asusctl`, при
+необходимости `AsusWMI.kext` и создаёт/загружает
+`/Library/LaunchDaemons/org.asuslinux.asusd.plist`.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/vrodeRoot/asusd-puredarwin/puredarwin-port/scripts/install.sh | sudo sh
+curl -fsSL -o install.sh \
+  https://raw.githubusercontent.com/vrodeRoot/asusd-puredarwin/puredarwin-port/scripts/install.sh
+less install.sh
+sudo VERSION=puredarwin-port-v0.4.0 sh install.sh
 ```
 
-`VERSION=puredarwin-port-v0.4.0` выбирает релиз; `SKIP_KEXT=1` и
-`SKIP_SERVICE=1` пропускают шаги.
+Переменные окружения (как в `scripts/install.sh`):
 
-Сборка с Linux:
+| Переменная | По умолчанию | Назначение |
+| --- | --- | --- |
+| `VERSION` | `latest` | Тег релиза или `latest` для последнего релиза |
+| `PREFIX` | `/usr/local/bin` | Каталог установки `asusd` и `asusctl` |
+| `EXT_DIR` | `/System/Library/Extensions` | Каталог для `AsusWMI.kext` |
+| `PLIST_DIR` | `/Library/LaunchDaemons` | Каталог для `org.asuslinux.asusd.plist` |
+| `SKIP_KEXT=1` | не задана | Не скачивать и не устанавливать `AsusWMI.kext` |
+| `SKIP_SERVICE=1` | не задана | Не устанавливать и не загружать launchd job |
+
+`PREFIX` задаёт каталог бинарников; launchd plist, создаваемый `install.sh`,
+всё равно указывает на `/usr/local/bin/asusd`.
+
+После установки проверьте демон:
+
+```sh
+/usr/local/bin/asusctl info
+```
+
+В минимальном образе PureDarwin `pdkext load` может завершиться ошибкой
+`0xdc008004`; установщик предупредит об этом и оставит kext установленным.
+Чтобы загрузить его, встройте `AsusWMI.kext` в boot kernel collection (см.
+[docs/PUREDARWIN_KEXT.md](docs/PUREDARWIN_KEXT.md)).
+
+### Сборка с Linux
 
 ```sh
 export PATH="$HOME/.cargo/bin:$PATH"
@@ -67,7 +124,7 @@ RUSTUP_TOOLCHAIN=stable-x86_64-unknown-linux-gnu \
 
 Результат: `target/x86_64-apple-darwin/release/asusd` и `asusctl`.
 
-Запуск без установки:
+### Запуск без установки
 
 ```sh
 export ASUSD_SOCKET=/tmp/asusd.sock
@@ -79,13 +136,16 @@ export RUST_LOG=info
 ./asusctl battery limit 80
 ```
 
-Ручная установка на PureDarwin:
+### Ручная установка на PureDarwin
 
 ```sh
-install -m 755 asusd asusctl /usr/local/bin/
-install -m 644 asusd/launchd/org.asuslinux.asusd.plist /Library/LaunchDaemons/
-chown root:wheel /Library/LaunchDaemons/org.asuslinux.asusd.plist
-launchctl load -w /Library/LaunchDaemons/org.asuslinux.asusd.plist
+sudo install -m 755 asusd asusctl /usr/local/bin/
+sudo install -m 644 asusd/launchd/org.asuslinux.asusd.plist /Library/LaunchDaemons/
+sudo chown root:wheel /Library/LaunchDaemons/org.asuslinux.asusd.plist
+sudo launchctl load -w /Library/LaunchDaemons/org.asuslinux.asusd.plist
+# Опционально, если собран AsusWMI.kext:
+sudo cp -R kext/AsusWMI.kext /System/Library/Extensions/
+sudo chown -R root:wheel /System/Library/Extensions/AsusWMI.kext
 ```
 
 ## Опциональный модуль подсветки встроенного дисплея
@@ -111,6 +171,12 @@ make extra-backlight               # собрать kext и pd-brightness
 make -C extras/backlight test      # тесты логики уровней на хосте
 sudo make install-extra-backlight  # установить kext и /usr/bin/pd-brightness
 ```
+
+> [!WARNING]
+> `PDBacklight.kext` пишет ACPI `_BCM` с правами root. Загружайте его только
+> на оборудовании с `_BCL`/`_BCM`/`_BQC`, проверяйте с локальной консоли и
+> сохраняйте возможность перезагрузки или восстановления при неожиданном
+> поведении прошивки.
 
 Детали, `kextload`/`pdkext load` и проверка через `ioreg`:
 [extras/backlight/README.md](extras/backlight/README.md).
@@ -199,10 +265,7 @@ make extra-backlight && make -C extras/backlight test
 
 Для проверок на Linux нужны dev-файлы `libudev`. Сквозной QEMU-тест kext
 описан в [docs/PUREDARWIN_KEXT.md](docs/PUREDARWIN_KEXT.md). Детали QEMU —
-в [docs/PUREDARWIN.md](docs/PUREDARWIN.md). Git-хуки репозитория запускают
-`cargo fmt --check` и сборку workspace; если нет `libudev.pc` или старые файлы
-не проходят `rustfmt`, используйте `--no-verify` для локальных `git commit` и
-`git push`.
+в [docs/PUREDARWIN.md](docs/PUREDARWIN.md).
 
 ## Решение проблем
 
@@ -222,6 +285,45 @@ make extra-backlight && make -C extras/backlight test
   [extras/backlight/README.md](extras/backlight/README.md). Для
   `set`/`up`/`down` нужен root; в QEMU без `_BCL`/`_BCM`/`_BQC` драйвер не
   загрузится.
+
+## Удаление
+
+> [!WARNING]
+> Удаление стирает системные бинарники, launchd job и kext. Сначала сохраните
+> резервную копию `/usr/local/etc/asusd` и своей конфигурации. Если при
+> запуске `install.sh` задавались свои `PREFIX`, `EXT_DIR` или `PLIST_DIR`,
+> поправьте пути ниже. Kext, встроенный в boot kernel collection, нужно
+> убрать из collection и пересобрать/перезагрузить систему: удаления
+> каталога `.kext` недостаточно.
+
+Остановите и удалите демон и бинарники:
+
+```sh
+sudo launchctl unload -w /Library/LaunchDaemons/org.asuslinux.asusd.plist 2>/dev/null || true
+sudo rm -f /Library/LaunchDaemons/org.asuslinux.asusd.plist
+sudo rm -f /usr/local/bin/asusd /usr/local/bin/asusctl
+```
+
+Выгрузите и удалите `AsusWMI.kext`:
+
+```sh
+sudo /usr/sbin/pdkext unload org.asuslinux.AsusWMI 2>/dev/null || true
+sudo rm -rf /System/Library/Extensions/AsusWMI.kext
+```
+
+Опциональный модуль `PDBacklight.kext` и его CLI:
+
+```sh
+sudo /usr/sbin/pdkext unload org.asuslinux.PDBacklight 2>/dev/null || true
+sudo rm -rf /System/Library/Extensions/PDBacklight.kext
+sudo rm -f /usr/bin/pd-brightness
+```
+
+Опциональная конфигурация и логи (удаляйте, только если больше не нужны):
+
+```sh
+sudo rm -rf /usr/local/etc/asusd /var/log/asusd.log
+```
 
 ## Upstream и лицензия
 

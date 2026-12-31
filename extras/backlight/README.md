@@ -104,6 +104,11 @@ sudo chown -R root:wheel /System/Library/Extensions/PDBacklight.kext
 sudo chmod -R 755 /System/Library/Extensions/PDBacklight.kext
 ```
 
+> [!WARNING]
+> `PDBacklight.kext` writes ACPI `_BCM` under root. Load it only on hardware
+> with `_BCL`/`_BCM`/`_BQC`, test from a local console, and keep a way to
+> reboot or recover if firmware behaves unexpectedly.
+
 Load it:
 
 ```sh
